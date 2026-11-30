@@ -1,8 +1,18 @@
 import dotenv from 'dotenv';
 import path from 'path';
 
-// Load .env file from server root
-dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+// Load .env file from possible locations (server root, workspace root, cwd)
+const envPaths = [
+  path.resolve(__dirname, '../../.env'),
+  path.resolve(__dirname, '../../../.env'),
+  path.resolve(process.cwd(), '.env'),
+  path.resolve(process.cwd(), 'server/.env'),
+];
+for (const envPath of envPaths) {
+  try {
+    dotenv.config({ path: envPath });
+  } catch {}
+}
 
 const nodeEnv = process.env.NODE_ENV || 'development';
 const jwtSecret = process.env.JWT_SECRET;

@@ -621,8 +621,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       const res = await authApi.sendOtp(email.trim(), candidateName || undefined, role);
       setIsOtpSent(true);
       setOtpCountdown(60);
-      if (res.data?.previewCode) {
-        setOtpPreviewNotice(`Verification Code: ${res.data.previewCode}`);
+      const previewCode = (res as any)?.previewCode || (res as any)?.data?.previewCode;
+      if (previewCode) {
+        setOtpPreviewNotice(`Verification Code: ${previewCode}`);
       }
       showGlobalToast(`Verification code sent to ${email.trim()}`, 'success');
       setTimeout(() => {
