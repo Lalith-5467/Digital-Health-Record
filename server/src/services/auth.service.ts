@@ -176,7 +176,7 @@ export class AuthService {
     name?: string,
     role?: string,
     purpose: OtpPurpose = OtpPurpose.REGISTER
-  ): Promise<{ success: boolean; message: string; previewCode?: string; data?: { previewCode?: string }; emailDelivered?: boolean }> {
+  ): Promise<{ success: boolean; message: string; emailDelivered?: boolean }> {
     const tTotalStart = performance.now();
 
     if (!email || !EMAIL_REGEX.test(email)) {
@@ -219,29 +219,24 @@ export class AuthService {
       }),
     ]);
 
-    // Send OTP via SMTP email with resilient fallback
-    let emailDelivered = false;
-    let deliveryErrorMsg = '';
+    // Send OTP via SMTP email with resilient dual-port fallback (587 -> 465 SSL)
     try {
       await EmailService.sendVerificationOtpEmail(normalizedEmail, code, name, role);
-      emailDelivered = true;
     } catch (emailErr: any) {
-      deliveryErrorMsg = emailErr?.message || 'SMTP delivery failed';
-      console.warn(`[Email Verification OTP] SMTP dispatch skipped/failed for ${normalizedEmail}:`, deliveryErrorMsg);
+      const deliveryErrorMsg = emailErr?.message || 'SMTP delivery failed';
+      console.error(`[Email Verification OTP] SMTP dispatch failed for ${normalizedEmail}:`, deliveryErrorMsg);
+      const err: AppError = new Error(`Failed to deliver verification email to ${normalizedEmail}. Please check that the email address is correct and try again.`);
+      err.statusCode = 400;
+      throw err;
     }
 
     const tTotal = performance.now() - tTotalStart;
-    console.log(`[OTP] Persisted to MySQL and processed for ${normalizedEmail} in ${tTotal.toFixed(1)} ms (Delivered: ${emailDelivered})`);
+    console.log(`[OTP] Persisted to MySQL and dispatched to ${normalizedEmail} in ${tTotal.toFixed(1)} ms`);
 
-    // Return success response with previewCode so registration is never blocked even if host blocks SMTP
     return {
       success: true,
-      message: emailDelivered
-        ? `Verification code sent to ${normalizedEmail}`
-        : `Verification code generated. (Email gateway delayed — use code below to proceed)`,
-      previewCode: code,
-      data: { previewCode: code },
-      emailDelivered,
+      message: `Verification code sent to ${normalizedEmail}. Please check your inbox or spam/junk folder.`,
+      emailDelivered: true,
     };
   }
 

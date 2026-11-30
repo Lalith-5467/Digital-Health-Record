@@ -78,7 +78,6 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
   const [isEmailVerified, setIsEmailVerified] = useState(false);
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpCountdown, setOtpCountdown] = useState(0);
-  const [otpPreviewNotice, setOtpPreviewNotice] = useState<string | null>(null);
 
   // -------------------------------------------------------------
   // STEP 3: HEALTH INFORMATION STATES
@@ -217,13 +216,10 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
     setErrorMsg('');
 
     try {
-      const res = await authApi.sendOtp(email.trim());
+      await authApi.sendOtp(email.trim());
       setIsOtpSent(true);
       setOtpCountdown(60);
-      if (res.data?.previewCode) {
-        setOtpPreviewNotice(`Verification Code: ${res.data.previewCode}`);
-      }
-      if (onToast) onToast(`Verification code sent to ${email}`);
+      if (onToast) onToast(`Verification code sent to ${email}. Please check your inbox or spam folder.`);
     } catch (err: any) {
       setErrorMsg(err.message || 'Unable to send verification code. Please try again.');
     } finally {
@@ -243,7 +239,6 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
     try {
       await authApi.verifyOtp(email.trim(), otpCode.trim());
       setIsEmailVerified(true);
-      setOtpPreviewNotice(null);
       if (onToast) onToast('✓ Email verified successfully!');
     } catch (err: any) {
       setFieldErrors((prev) => ({ ...prev, otp: err.message || 'Invalid or expired code.' }));
@@ -849,9 +844,9 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
                     </div>
                   )}
 
-                  {otpPreviewNotice && (
-                    <p className="text-[11px] text-teal-600 dark:text-cyan-300 font-mono font-bold">
-                      {otpPreviewNotice}
+                  {isOtpSent && !isEmailVerified && (
+                    <p className="text-[11px] text-teal-700 dark:text-teal-300 font-medium">
+                      Verification code sent to {email}. Please check your inbox or spam folder.
                     </p>
                   )}
                   {fieldErrors.otp && (

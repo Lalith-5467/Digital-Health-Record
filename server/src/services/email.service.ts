@@ -181,7 +181,7 @@ export class EmailService {
     const fromAddress = `"${senderName}" <${config.smtp.user}>`;
     const replyToAddress = config.smtp.user;
 
-    const subject = 'MediCare Email Verification Code';
+    const subject = `Your MediCare Verification Code: ${otpCode}`;
 
     // Resolve theme based on role (fallback to patient theme)
     const normalizedRole = (role || '').toLowerCase().trim();
@@ -217,10 +217,12 @@ export class EmailService {
       '',
       'This code expires in 10 minutes.',
       '',
+      'Tip: If you do not see this email in your primary inbox, please check your Spam or Junk folder.',
+      '',
       'If you did not request this verification code, you can safely ignore this email.',
       '',
       'Regards,',
-      'MediCare Team'
+      'MediCare Security Team'
     ].join('\n');
 
     const htmlContent = `
@@ -285,13 +287,25 @@ export class EmailService {
               </div>
 
               <!-- TIME EXPIRY NOTICE -->
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #f8fafc; border-radius: 10px; padding: 10px 14px; margin: 0 0 24px 0; border: 1px solid #e2e8f0;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #f8fafc; border-radius: 10px; padding: 10px 14px; margin: 0 0 16px 0; border: 1px solid #e2e8f0;">
                 <tr>
                   <td width="22" valign="middle" style="font-size: 15px; line-height: 1; padding-right: 8px;">
                     ⏱️
                   </td>
                   <td style="font-size: 13px; line-height: 18px; color: #64748b;">
                     This code is strictly confidential and expires in <strong style="color: #0f172a;">10 minutes</strong>.
+                  </td>
+                </tr>
+              </table>
+
+              <!-- SPAM FOLDER ADVISORY -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #f0fdf4; border-radius: 10px; padding: 10px 14px; margin: 0 0 24px 0; border: 1px solid #bbf7d0;">
+                <tr>
+                  <td width="22" valign="middle" style="font-size: 15px; line-height: 1; padding-right: 8px;">
+                    💡
+                  </td>
+                  <td style="font-size: 12px; line-height: 17px; color: #166534;">
+                    <strong>Tip:</strong> If you do not see this email in your primary inbox, please check your <strong>Spam</strong> or <strong>Junk</strong> folder and mark it as <em>"Not Spam"</em>.
                   </td>
                 </tr>
               </table>
@@ -361,6 +375,12 @@ export class EmailService {
       subject: subject,
       text: textContent,
       html: htmlContent,
+      headers: {
+        'X-Priority': '1',
+        'Priority': 'urgent',
+        'Importance': 'high',
+        'X-MSMail-Priority': 'High',
+      },
       attachments: attachments.length > 0 ? attachments : undefined,
     };
 

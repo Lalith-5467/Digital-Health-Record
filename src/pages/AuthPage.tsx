@@ -126,7 +126,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [isEmailVerified, setIsEmailVerified] = useState(false);
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpCountdown, setOtpCountdown] = useState(0);
-  const [otpPreviewNotice, setOtpPreviewNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let timer: any;
@@ -618,14 +617,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     try {
       // Pass user's name if filled, or role/fallback
       const candidateName = fullName.trim() || (role === 'pharmacist' ? pharmacyName.trim() : '');
-      const res = await authApi.sendOtp(email.trim(), candidateName || undefined, role);
+      await authApi.sendOtp(email.trim(), candidateName || undefined, role);
       setIsOtpSent(true);
       setOtpCountdown(60);
-      const previewCode = (res as any)?.previewCode || (res as any)?.data?.previewCode;
-      if (previewCode) {
-        setOtpPreviewNotice(`Verification Code: ${previewCode}`);
-      }
-      showGlobalToast(`Verification code sent to ${email.trim()}`, 'success');
+      showGlobalToast(`Verification code sent to ${email.trim()}. Please check your inbox or spam folder.`, 'success');
       setTimeout(() => {
         otpInputRefs.current[0]?.focus();
       }, 100);
@@ -807,7 +802,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     try {
       await authApi.verifyOtp(email.trim(), otpCode.trim());
       setIsEmailVerified(true);
-      setOtpPreviewNotice(null);
       showGlobalToast('✓ Email verified successfully!', 'success');
     } catch (err: any) {
       showError(err?.message || 'Invalid or expired verification code.');
@@ -2014,17 +2008,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                                   : "Click 'Send OTP' above to receive your 6-digit security code."}
                               </p>
 
-                              {/* OTP SIMULATION PREVIEW NOTICE */}
-                              {otpPreviewNotice && (
-                                <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 text-xs font-medium flex items-center justify-between">
-                                  <span className="font-mono font-bold">{otpPreviewNotice}</span>
-                                  <button 
-                                    type="button" 
-                                    onClick={() => setOtpPreviewNotice(null)} 
-                                    className="text-teal-600 hover:text-teal-900 font-bold ml-2 cursor-pointer"
-                                  >
-                                    ✕
-                                  </button>
+                              {/* OTP STATUS NOTICE */}
+                              {isOtpSent && !isEmailVerified && (
+                                <div className="p-2.5 rounded-xl bg-teal-50/80 border border-teal-200/80 text-teal-800 text-xs font-medium flex items-center gap-2">
+                                  <span>📬</span>
+                                  <span>Verification code dispatched to <strong>{email.trim()}</strong>. Please check your inbox or spam/junk folder.</span>
                                 </div>
                               )}
 
@@ -3349,17 +3337,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                               : "Click 'Send OTP' above to receive your 6-digit security code."}
                           </p>
 
-                          {/* OTP SIMULATION PREVIEW NOTICE */}
-                          {otpPreviewNotice && (
-                            <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 text-xs font-medium flex items-center justify-between">
-                              <span className="font-mono font-bold">{otpPreviewNotice}</span>
-                              <button 
-                                type="button" 
-                                onClick={() => setOtpPreviewNotice(null)} 
-                                className="text-teal-600 hover:text-teal-900 font-bold ml-2 cursor-pointer"
-                              >
-                                ✕
-                              </button>
+                          {/* OTP STATUS NOTICE */}
+                          {isOtpSent && !isEmailVerified && (
+                            <div className="p-2.5 rounded-xl bg-teal-50/80 border border-teal-200/80 text-teal-800 text-xs font-medium flex items-center gap-2">
+                              <span>📬</span>
+                              <span>Verification code dispatched to <strong>{email.trim()}</strong>. Please check your inbox or spam/junk folder.</span>
                             </div>
                           )}
 
