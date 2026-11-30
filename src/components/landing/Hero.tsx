@@ -8,9 +8,7 @@ import {
   Heart,
   Pill,
   AlertTriangle,
-  QrCode,
-  Play,
-  X
+  QrCode
 } from 'lucide-react';
 import { SpotlightCard } from '../ui/SpotlightCard';
 import { useSiteConfig } from '../../context/ConfigContext';
@@ -67,7 +65,6 @@ export const Hero: React.FC<HeroProps> = ({ onStartJourney, onSeeHowItWorks }) =
   const videoRef = useRef<HTMLVideoElement>(null);
   const [isMuted, setIsMuted] = useState(true);
   const [activeCardIndex, setActiveCardIndex] = useState(0);
-  const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -88,19 +85,6 @@ export const Hero: React.FC<HeroProps> = ({ onStartJourney, onSeeHowItWorks }) =
 
     tryPlay();
   }, []);
-
-  // Close video modal on Escape key
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsVideoModalOpen(false);
-      }
-    };
-    if (isVideoModalOpen) {
-      window.addEventListener('keydown', handleKeyDown);
-    }
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isVideoModalOpen]);
 
   // 3-SECOND AUTOMATIC DOWNWARD-SLIDING CARD SWAP
   useEffect(() => {
@@ -268,19 +252,6 @@ export const Hero: React.FC<HeroProps> = ({ onStartJourney, onSeeHowItWorks }) =
                 <FileText className="w-4 h-4 text-[#00a896] transition-transform duration-200 group-hover:scale-110 group-hover:text-teal-300" />
                 <span>{secondaryCta}</span>
               </button>
-
-              {!isImage && (
-                <button
-                  type="button"
-                  onClick={() => setIsVideoModalOpen(true)}
-                  className="group w-full sm:w-auto inline-flex items-center justify-center px-5 sm:px-6 py-3.5 text-sm sm:text-base font-semibold text-white bg-slate-900/60 hover:bg-slate-900/90 border border-teal-500/30 hover:border-teal-400 hover:-translate-y-0.5 hover:shadow-xl hover:shadow-teal-500/20 backdrop-blur-md rounded-xl transition-all duration-200 gap-2 cursor-pointer active:scale-95 active:translate-y-0"
-                >
-                  <div className="w-5 h-5 rounded-full bg-teal-500/20 text-teal-300 flex items-center justify-center group-hover:scale-110 transition-transform">
-                    <Play className="w-3 h-3 fill-current ml-0.5 text-teal-400" />
-                  </div>
-                  <span>Watch Video</span>
-                </button>
-              )}
             </div>
           </motion.div>
 
@@ -348,57 +319,6 @@ export const Hero: React.FC<HeroProps> = ({ onStartJourney, onSeeHowItWorks }) =
 
         </div>
       </div>
-
-      {/* 4. RESPONSIVE VIDEO SHOWCASE MODAL (PERFECT 16:9 PROPORTION ACROSS MOBILE, TAB, AND LAPTOP) */}
-      <AnimatePresence>
-        {isVideoModalOpen && (
-          <div 
-            className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md"
-            onClick={() => setIsVideoModalOpen(false)}
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.92 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.92 }}
-              transition={{ duration: 0.3 }}
-              className="relative w-full max-w-4xl bg-slate-950 rounded-2xl sm:rounded-3xl border border-teal-500/40 shadow-2xl overflow-hidden flex flex-col pointer-events-auto"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {/* MODAL HEADER BAR */}
-              <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b border-slate-800 bg-slate-900/90">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-teal-400 animate-pulse" />
-                  <span className="text-xs sm:text-sm font-bold text-white tracking-wide">
-                    MediCare Digital Health Record Overview
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsVideoModalOpen(false)}
-                  className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
-                  title="Close Video (Esc)"
-                  aria-label="Close Video"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* 16:9 RESPONSIVE CINEMATIC VIDEO PLAYER */}
-              <div className="relative w-full aspect-video bg-black flex items-center justify-center">
-                <video
-                  src={videoSrc}
-                  autoPlay
-                  controls
-                  playsInline
-                  className="w-full h-full object-contain"
-                >
-                  Your browser does not support the video tag.
-                </video>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
     </section>
   );
 };
