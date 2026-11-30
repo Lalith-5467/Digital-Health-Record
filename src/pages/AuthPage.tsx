@@ -400,6 +400,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     // STEP 1 ENTER NAVIGATION
     // -------------------------------------------------------------
     if (patientRegStep === 1) {
+      if (currentNav === 'fullName') {
+        if (!fullName.trim() || fullName.trim().length < 2) {
+          showError('Please enter your full name (minimum 2 characters).');
+          target.focus();
+          return;
+        }
+        clearError();
+        focusNavElement('email');
+        return;
+      }
+
       if (currentNav === 'email') {
         if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
           showError('Please enter a valid email address.');
@@ -612,11 +623,35 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       showError('Please enter a valid email address first.');
       return;
     }
+
+    // Require full name or entity name during registration so the user receives a professional, personalized verification email
+    let candidateName = fullName.trim();
+    if (!candidateName) {
+      if (role === 'pharmacist' && pharmacyName.trim()) {
+        candidateName = pharmacyName.trim();
+      } else if (role === 'insurance' && insuranceOrgName.trim()) {
+        candidateName = insuranceOrgName.trim();
+      }
+    }
+
+    if (mode === 'register' && !candidateName) {
+      if (role === 'pharmacist') {
+        showError('Please enter your Licensed Pharmacist Name or Pharmacy Name first.');
+      } else if (role === 'doctor') {
+        showError('Please enter your Full Name (e.g. Dr. Priya Sharma) first.');
+      } else if (role === 'nurse') {
+        showError('Please enter your Full Name first.');
+      } else if (role === 'insurance') {
+        showError('Please enter your Organization or Manager Name first.');
+      } else {
+        showError('Please enter your Full Name first.');
+      }
+      return;
+    }
+
     setOtpLoading(true);
     clearError();
     try {
-      // Pass user's name if filled, or role/fallback
-      const candidateName = fullName.trim() || (role === 'pharmacist' ? pharmacyName.trim() : '');
       await authApi.sendOtp(email.trim(), candidateName || undefined, role);
       setIsOtpSent(true);
       setOtpCountdown(60);
@@ -812,6 +847,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   // Step 1 (Account & Verification) -> Step 2 (Personal Info) Advancement
   const handleProceedToStep2 = () => {
+    if (!fullName.trim() || fullName.trim().length < 2) {
+      showError('Please enter your full name (minimum 2 characters).');
+      return;
+    }
     if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       showError('Please enter a valid email address.');
       return;
@@ -1854,6 +1893,26 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                             <div className="pb-1">
                               <h4 className="text-base font-bold text-slate-900">Account & Email Verification</h4>
                               <p className="text-xs text-slate-500">Create your secure MediCare credentials and verify your email.</p>
+                            </div>
+
+                            {/* FULL NAME */}
+                            <div>
+                              <label className={labelClass}>Full Name <span className="text-rose-500">*</span></label>
+                              <div className="relative">
+                                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                <input
+                                  data-nav="fullName"
+                                  type="text"
+                                  required
+                                  placeholder="e.g. Ananya Sharma"
+                                  value={fullName}
+                                  onChange={(e) => {
+                                    setFullName(e.target.value);
+                                    clearError();
+                                  }}
+                                  className={inputWithIconClass}
+                                />
+                              </div>
                             </div>
 
                             {/* EMAIL ADDRESS */}

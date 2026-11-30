@@ -211,12 +211,16 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
       setFieldErrors((prev) => ({ ...prev, email: 'Enter a valid email address first.' }));
       return;
     }
+    if (!fullName.trim() || fullName.trim().length < 2) {
+      setFieldErrors((prev) => ({ ...prev, fullName: 'Please enter your full name first.' }));
+      return;
+    }
     setOtpLoading(true);
-    setFieldErrors((prev) => ({ ...prev, email: '' }));
+    setFieldErrors((prev) => ({ ...prev, email: '', fullName: '' }));
     setErrorMsg('');
 
     try {
-      await authApi.sendOtp(email.trim());
+      await authApi.sendOtp(email.trim(), fullName.trim(), 'patient');
       setIsOtpSent(true);
       setOtpCountdown(60);
       if (onToast) onToast(`Verification code sent to ${email}. Please check your inbox or spam folder.`);

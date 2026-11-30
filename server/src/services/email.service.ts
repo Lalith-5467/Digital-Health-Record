@@ -187,26 +187,81 @@ export class EmailService {
     const normalizedRole = (role || '').toLowerCase().trim();
     const theme = ROLE_THEMES[normalizedRole] || ROLE_THEMES.patient;
 
-    // Helper to format clean display name:
-    // If recipientName or email contains full email address (e.g. "test123@gmail.com"), extract username before '@',
-    // strip trailing numbers/special chars if applicable or capitalize nicely (e.g. "test123@gmail.com" -> "Test", "jerom@gmail.com" -> "Jerom")
+    // Format clean, dignified recipient name (strictly NEVER use email address or email username)
     const cleanRawName = (recipientName || '').trim();
-    let nameCandidate = cleanRawName;
+    let displayName = '';
 
-    // Check if recipient entered their email address in the name field or if it has '@'
-    if (!nameCandidate || nameCandidate.includes('@')) {
-      const emailLocalPart = (nameCandidate.includes('@') ? nameCandidate : toEmail).split('@')[0];
-      // Strip numbers or punctuation to extract clean human name (e.g. "lalitha496" -> "Lalitha")
-      const alphaOnly = emailLocalPart.replace(/[^a-zA-Z]/g, '');
-      nameCandidate = alphaOnly.length >= 2 ? alphaOnly : emailLocalPart;
+    // Only accept genuine human/organization names (must not contain '@' and length >= 2)
+    if (cleanRawName && !cleanRawName.includes('@') && cleanRawName.length >= 2) {
+      displayName = cleanRawName
+        .split(/\s+/)
+        .map((word) => {
+          if (!word) return '';
+          const lower = word.toLowerCase();
+          if (lower === 'dr.' || lower === 'dr') return 'Dr.';
+          if (lower === 'mr.' || lower === 'mr') return 'Mr.';
+          if (lower === 'mrs.' || lower === 'mrs') return 'Mrs.';
+          if (lower === 'ms.' || lower === 'ms') return 'Ms.';
+          if (lower === 'prof.' || lower === 'prof') return 'Prof.';
+          return word.charAt(0).toUpperCase() + word.slice(1);
+        })
+        .join(' ');
     }
 
-    // Capitalize first letter cleanly
-    const displayName = nameCandidate 
-      ? nameCandidate.charAt(0).toUpperCase() + nameCandidate.slice(1).toLowerCase() 
-      : 'User';
-
-    const greeting = `Hello ${displayName},`;
+    // Compose prestigious, role-tailored healthcare greeting
+    let greeting = '';
+    if (displayName) {
+      switch (normalizedRole) {
+        case 'doctor':
+          greeting = displayName.toLowerCase().startsWith('dr')
+            ? `Dear ${displayName},`
+            : `Dear Dr. ${displayName},`;
+          break;
+        case 'pharmacist':
+          greeting = displayName.toLowerCase().startsWith('pharmacist')
+            ? `Dear ${displayName},`
+            : `Dear Pharmacist ${displayName},`;
+          break;
+        case 'nurse':
+          greeting = displayName.toLowerCase().startsWith('nurse')
+            ? `Dear ${displayName},`
+            : `Dear Nurse ${displayName},`;
+          break;
+        case 'caregiver':
+          greeting = `Dear Caregiver ${displayName},`;
+          break;
+        case 'insurance':
+          greeting = `Dear ${displayName},`;
+          break;
+        case 'patient':
+        default:
+          greeting = `Dear ${displayName},`;
+          break;
+      }
+    } else {
+      // Professional role-based healthcare fallback (NEVER parse email ID)
+      switch (normalizedRole) {
+        case 'doctor':
+          greeting = 'Dear Doctor,';
+          break;
+        case 'pharmacist':
+          greeting = 'Dear Pharmacist,';
+          break;
+        case 'nurse':
+          greeting = 'Dear Nursing Professional,';
+          break;
+        case 'caregiver':
+          greeting = 'Dear Family Caregiver,';
+          break;
+        case 'insurance':
+          greeting = 'Dear Insurance Partner,';
+          break;
+        case 'patient':
+        default:
+          greeting = 'Dear MediCare Member,';
+          break;
+      }
+    }
 
     const textContent = [
       greeting,
@@ -221,8 +276,8 @@ export class EmailService {
       '',
       'If you did not request this verification code, you can safely ignore this email.',
       '',
-      'Regards,',
-      'MediCare Security Team'
+      'Warm regards,',
+      'The MediCare Security Team'
     ].join('\n');
 
     const htmlContent = `
