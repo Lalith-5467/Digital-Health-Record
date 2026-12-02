@@ -16,6 +16,9 @@ import {
   toggleRoleAnnouncement,
   updateRoleWidgets,
   resetRoleWidgets,
+  getLegalDocuments,
+  getLegalDocumentBySlug,
+  updateLegalDocument,
 } from '../controllers/settings.controller';
 
 const router = Router();
@@ -33,6 +36,13 @@ router.use((req, res, next) => {
 
 // Public: Get published global settings and branding
 router.get('/', getSettings);
+
+// Public: Get DB-stored Legal Documents (Terms of Service, ABDM Healthcare Protocol, Privacy Policy)
+router.get('/legal', getLegalDocuments);
+router.get('/legal/:slug', getLegalDocumentBySlug);
+
+// Protected: Update a Legal Document in DB (Admin & Super Admin)
+router.put('/legal/:slug', authenticate, requireRole(Role.ADMIN, Role.SUPER_ADMIN), updateLegalDocument);
 
 // Protected: Get full administrative settings with draft and audit
 router.get('/admin', authenticate, requireRole(Role.ADMIN, Role.SUPER_ADMIN), getAdminSettings);

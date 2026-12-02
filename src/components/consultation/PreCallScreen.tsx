@@ -1,12 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Camera, CameraOff, Mic, MicOff, Volume2, VolumeX, Settings, Video, User, Sparkles, BadgeCheck, Star, Wifi, ShieldCheck, Lock, HeadphonesIcon, CheckCircle2, RotateCw, X, MessageCircle, HeartPulse, Stethoscope, ChevronDown, Check, Users } from 'lucide-react';
 import type { ConsultationAppointment, ConsultationDoctor } from './consultationData';
-import { AVAILABLE_CONSULTATION_DOCTORS } from './consultationData';
 import { DoctorSelectionModal } from './DoctorSelectionModal';
 import { useLanguage } from '../../context/LanguageContext';
 
 interface PreCallScreenProps {
   appointment: ConsultationAppointment;
+  availableDoctors?: ConsultationDoctor[];
+  doctorsLoading?: boolean;
+  isSubmittingRequest?: boolean;
   cameraEnabled: boolean;
   micEnabled: boolean;
   speakerEnabled: boolean;
@@ -21,6 +23,9 @@ interface PreCallScreenProps {
 
 export const PreCallScreen: React.FC<PreCallScreenProps> = ({
   appointment,
+  availableDoctors = [],
+  doctorsLoading = false,
+  isSubmittingRequest = false,
   cameraEnabled,
   micEnabled,
   speakerEnabled,
@@ -34,7 +39,7 @@ export const PreCallScreen: React.FC<PreCallScreenProps> = ({
 }) => {
   const { t } = useLanguage();
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [stream, setStream] = useState<MediaStream | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const [_cameraPermissionError, setCameraPermissionError] = useState(false);
   const [showDoctorModal, setShowDoctorModal] = useState(false);
   const [showDoctorDirectoryModal, setShowDoctorDirectoryModal] = useState(false);
@@ -46,34 +51,53 @@ export const PreCallScreen: React.FC<PreCallScreenProps> = ({
     setTimeout(() => setIsTesting(false), 1500);
   };
 
-  // Request browser camera stream if cameraEnabled
+  // Request browser camera preview stream safely with unmount cancellation guard
   useEffect(() => {
-    let activeStream: MediaStream | null = null;
-    if (cameraEnabled && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      navigator.mediaDevices.getUserMedia({ video: true, audio: false })
-        .then((s) => {
-          activeStream = s;
-          setStream(s);
-          setCameraPermissionError(false);
-          if (videoRef.current) {
-            videoRef.current.srcObject = s;
-          }
-        })
-        .catch((err) => {
-          console.warn('Camera access error or permission denied:', err);
-          setCameraPermissionError(true);
-        });
-    } else {
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-        setStream(null);
+    let isCancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const stopCurrentStream = () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
       }
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
+      }
+    };
+
+    if (cameraEnabled && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      // Short debounce prevents React StrictMode double-mount from racing two concurrent webcam locks on Windows
+      timerId = setTimeout(() => {
+        if (isCancelled) return;
+        navigator.mediaDevices
+          .getUserMedia({ video: true, audio: false })
+          .then((s) => {
+            if (isCancelled) {
+              s.getTracks().forEach((track) => track.stop());
+              return;
+            }
+            stopCurrentStream();
+            streamRef.current = s;
+            setCameraPermissionError(false);
+            if (videoRef.current) {
+              videoRef.current.srcObject = s;
+            }
+          })
+          .catch((err) => {
+            if (isCancelled) return;
+            console.warn('Camera access error or permission denied:', err);
+            setCameraPermissionError(true);
+          });
+      }, 100);
+    } else {
+      stopCurrentStream();
     }
 
     return () => {
-      if (activeStream) {
-        activeStream.getTracks().forEach((track) => track.stop());
-      }
+      isCancelled = true;
+      if (timerId) clearTimeout(timerId);
+      stopCurrentStream();
     };
   }, [cameraEnabled]);
 
@@ -96,7 +120,9 @@ export const PreCallScreen: React.FC<PreCallScreenProps> = ({
             {t('consultation.need_help', 'Need Help?')}
           </button>
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-1.5 sm:gap-3 font-mono">
-            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">ID: {appointment.id}</span>
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+              {appointment.id ? `Consultation ID: ${appointment.id}` : 'Ready for Consultation'}
+            </span>
             <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/20 flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               {t(`status.${appointment.status.toLowerCase()}`, appointment.status)}
@@ -109,7 +135,13 @@ export const PreCallScreen: React.FC<PreCallScreenProps> = ({
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 transition-all hover:shadow-md hover:-translate-y-1 hover:border-teal-500/30 hover:shadow-teal-900/5 relative">
         <div className="flex items-center gap-4">
           <div className="relative">
-            <img src={appointment.doctor.avatarUrl} alt={appointment.doctor.name} className="w-14 h-14 rounded-full object-cover border border-slate-100 dark:border-slate-800 shadow-sm" />
+            {appointment.doctor.avatarUrl ? (
+              <img src={appointment.doctor.avatarUrl} alt={appointment.doctor.name} className="w-14 h-14 rounded-full object-cover border border-slate-100 dark:border-slate-800 shadow-sm" />
+            ) : (
+              <div className="w-14 h-14 rounded-full bg-gradient-to-br from-teal-500 to-cyan-600 text-white font-black text-lg flex items-center justify-center border border-slate-100 dark:border-slate-800 shadow-sm uppercase">
+                {appointment.doctor.name.replace(/^Dr\.?\s*/i, '').charAt(0) || 'D'}
+              </div>
+            )}
             <div className="absolute -bottom-1 -right-1 bg-white dark:bg-slate-900 rounded-full p-0.5 shadow-sm">
               <BadgeCheck className="w-4 h-4 text-blue-500 fill-blue-50" />
             </div>
@@ -125,8 +157,12 @@ export const PreCallScreen: React.FC<PreCallScreenProps> = ({
             </div>
             <p className="text-xs font-medium text-slate-600 dark:text-slate-400 mt-0.5">{appointment.doctor.speciality} • {appointment.doctor.hospital}</p>
             <div className="flex flex-wrap items-center gap-2 sm:gap-3 mt-1.5 text-[11px] font-medium text-slate-500">
-              <span className="flex items-center gap-1 text-amber-500 font-bold bg-amber-50 dark:bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-100 dark:border-amber-500/20"><Star className="w-3 h-3 fill-amber-500" /> {appointment.doctor.rating} (120+ Reviews)</span>
-              <span className="text-slate-600 dark:text-slate-300 hidden sm:inline">•</span>
+              {appointment.doctor.rating !== null && appointment.doctor.rating !== undefined && (
+                <>
+                  <span className="flex items-center gap-1 text-amber-500 font-bold bg-amber-50 dark:bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-100 dark:border-amber-500/20"><Star className="w-3 h-3 fill-amber-500" /> {appointment.doctor.rating}</span>
+                  <span className="text-slate-600 dark:text-slate-300 hidden sm:inline">•</span>
+                </>
+              )}
               <span className="font-mono bg-slate-50 dark:bg-slate-800 px-2 py-0.5 rounded text-slate-600 dark:text-slate-300 border border-slate-100 dark:border-slate-700">📅 {appointment.date}, {appointment.time}</span>
             </div>
           </div>
@@ -245,11 +281,11 @@ export const PreCallScreen: React.FC<PreCallScreenProps> = ({
           <div className="space-y-3">
             <button
               onClick={onJoinWaitingRoom}
-              disabled={!cameraEnabled || !micEnabled}
+              disabled={(!cameraEnabled && !micEnabled) || isSubmittingRequest || !appointment.doctor?.id}
               className="w-full py-4 px-6 rounded-2xl bg-gradient-to-r from-teal-500 to-cyan-500 hover:from-teal-400 hover:to-cyan-400 disabled:from-slate-200 disabled:to-slate-200 disabled:dark:from-slate-800 disabled:dark:to-slate-800 disabled:cursor-not-allowed disabled:text-slate-400 text-white font-extrabold text-sm uppercase tracking-widest transition-all shadow-lg shadow-teal-500/30 disabled:shadow-none flex items-center justify-center gap-3 cursor-pointer group"
             >
               <Video className="w-5 h-5 group-hover:scale-110 transition-transform" />
-              <span>{t('consultation.join_waiting', 'Join Waiting Room')}</span>
+              <span>{isSubmittingRequest ? 'Sending Consultation Request...' : t('consultation.join_waiting', 'Join Waiting Room')}</span>
             </button>
 
             <div className="flex items-center justify-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400 bg-blue-50/50 dark:bg-blue-900/10 py-2.5 rounded-xl border border-blue-100/50 dark:border-blue-800/30">
@@ -364,7 +400,13 @@ export const PreCallScreen: React.FC<PreCallScreenProps> = ({
               </button>
             </div>
             <div className="text-center space-y-2">
-              <img src={appointment.doctor.avatarUrl} alt={appointment.doctor.name} className="w-20 h-20 rounded-full mx-auto object-cover border-2 border-teal-500" />
+              {appointment.doctor.avatarUrl ? (
+                <img src={appointment.doctor.avatarUrl} alt={appointment.doctor.name} className="w-20 h-20 rounded-full mx-auto object-cover border-2 border-teal-500" />
+              ) : (
+                <div className="w-20 h-20 rounded-full mx-auto bg-gradient-to-br from-teal-500 to-cyan-600 text-white font-black text-2xl flex items-center justify-center border-2 border-teal-500 uppercase">
+                  {appointment.doctor.name.replace(/^Dr\.?\s*/i, '').charAt(0) || 'D'}
+                </div>
+              )}
               <h4 className="font-extrabold text-base">{appointment.doctor.name}</h4>
               <p className="text-xs text-teal-600 dark:text-teal-400 font-bold">{appointment.doctor.speciality}</p>
               <p className="text-xs text-slate-500 dark:text-slate-400">{appointment.doctor.hospital}</p>
@@ -378,6 +420,8 @@ export const PreCallScreen: React.FC<PreCallScreenProps> = ({
       <DoctorSelectionModal
         isOpen={showDoctorDirectoryModal}
         onClose={() => setShowDoctorDirectoryModal(false)}
+        doctors={availableDoctors}
+        isLoading={doctorsLoading}
         selectedDoctorId={appointment.doctor.id}
         onSelectDoctor={(doc) => {
           if (onSelectDoctor) {

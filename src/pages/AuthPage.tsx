@@ -35,6 +35,7 @@ import {
   Pill,
   HeartPulse,
   RotateCw,
+  Clock,
   Scale,
   Ruler,
   Thermometer,
@@ -47,6 +48,7 @@ import { setAuthToken, clearAuthToken } from '../services/apiClient';
 import { safeLocalStorageSet, safeLocalStorageRemove, pruneLocalStorageQuota } from '../utils/safeStorage';
 import { showGlobalToast } from '../components/common/GlobalToastManager';
 import { AUTH_CONFIG } from '../config/authConfig';
+import { TermsProtocolModal, type LegalTab } from '../components/auth/TermsProtocolModal';
 
 interface AuthPageProps {
   initialMode?: 'login' | 'register';
@@ -120,22 +122,41 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [heartRate, setHeartRate] = useState('');
   const [temperature, setTemperature] = useState('');
 
-  // Email Verification OTP States (Step 2)
+  // Email Verification OTP States
   const [otpCode, setOtpCode] = useState('');
   const [isOtpSent, setIsOtpSent] = useState(false);
   const [isEmailVerified, setIsEmailVerified] = useState(false);
-  const [otpLoading, setOtpLoading] = useState(false);
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
   const [otpCountdown, setOtpCountdown] = useState(0);
+  const [otpExpirySeconds, setOtpExpirySeconds] = useState(0);
+  const [otpError, setOtpError] = useState('');
 
   useEffect(() => {
     let timer: any;
     if (otpCountdown > 0) {
       timer = setInterval(() => {
-        setOtpCountdown((c) => c - 1);
+        setOtpCountdown((c) => Math.max(0, c - 1));
       }, 1000);
     }
     return () => clearInterval(timer);
   }, [otpCountdown]);
+
+  useEffect(() => {
+    let expiryTimer: any;
+    if (otpExpirySeconds > 0 && isOtpSent && !isEmailVerified) {
+      expiryTimer = setInterval(() => {
+        setOtpExpirySeconds((s) => Math.max(0, s - 1));
+      }, 1000);
+    }
+    return () => clearInterval(expiryTimer);
+  }, [otpExpirySeconds, isOtpSent, isEmailVerified]);
+
+  const formatOtpTimer = (totalSeconds: number): string => {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
 
   // Forgot / Reset Password Workflow States (Dedicated Multi-Step Experience)
   const [recoveryStep, setRecoveryStep] = useState<1 | 2 | 3 | 4>(1);
@@ -228,6 +249,48 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [captchaInput, setCaptchaInput] = useState('');
   const [captchaCode, setCaptchaCode] = useState(() => generateCaptcha());
   const errorTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalTab>('terms');
+
+  const openLegalModal = (tab: LegalTab, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setLegalModalTab(tab);
+    setIsLegalModalOpen(true);
+  };
+
+  const renderTermsAgreementCheckbox = () => (
+    <label className="flex items-start gap-2.5 cursor-pointer text-xs font-medium text-slate-600">
+      <input
+        type="checkbox"
+        checked={agreedTerms}
+        onChange={(e) => {
+          setAgreedTerms(e.target.checked);
+          clearError();
+        }}
+        className="w-4 h-4 rounded text-[#00a896] focus:ring-[#00a896] border-slate-300 mt-0.5 cursor-pointer"
+      />
+      <span className="leading-snug">
+        I agree to MediCare’s{' '}
+        <button
+          type="button"
+          onClick={(e) => openLegalModal('terms', e)}
+          className="text-[#00a896] font-bold hover:underline cursor-pointer"
+        >
+          Terms of Service
+        </button>{' '}
+        &amp;{' '}
+        <button
+          type="button"
+          onClick={(e) => openLegalModal('abdm', e)}
+          className="text-[#00a896] font-bold hover:underline cursor-pointer"
+        >
+          ABDM Healthcare Protocol
+        </button>
+        .
+      </span>
+    </label>
+  );
 
   // Auto-dismiss error after 5 seconds
   const showError = (msg: string) => {
@@ -322,6 +385,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     current[index] = digit || ' ';
     const combined = current.join('').trimEnd();
     setOtpCode(combined);
+    setOtpError('');
     clearError();
 
     // auto-focus next input if digit entered
@@ -340,7 +404,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       if (otpCode && otpCode.trim().length === 6) {
         handleVerifyOtp();
       } else {
-        showError('Please enter all 6 digits of the verification code.');
+        const msg = 'Please enter all 6 digits of the verification code.';
+        setOtpError(msg);
+        showError(msg);
       }
     }
   };
@@ -350,6 +416,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     const pasted = e.clipboardData.getData('text').replace(/[^0-9]/g, '').slice(0, 6);
     if (pasted) {
       setOtpCode(pasted);
+      setOtpError('');
       clearError();
       const nextIndex = Math.min(pasted.length, 5);
       otpInputRefs.current[nextIndex]?.focus();
@@ -619,12 +686,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   // Email OTP Handlers for Step 1
   const handleSendOtp = async () => {
-    if (!email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      showError('Please enter a valid email address first.');
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      const msg = 'Please enter a valid email address first.';
+      setOtpError(msg);
+      showError(msg);
+      showGlobalToast(msg, 'error');
       return;
     }
 
-    // Require full name or entity name during registration so the user receives a professional, personalized verification email
+    // Use filled name/org name when present; backend falls back to a formal role greeting if empty
     let candidateName = fullName.trim();
     if (!candidateName) {
       if (role === 'pharmacist' && pharmacyName.trim()) {
@@ -634,35 +705,26 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       }
     }
 
-    if (mode === 'register' && !candidateName) {
-      if (role === 'pharmacist') {
-        showError('Please enter your Licensed Pharmacist Name or Pharmacy Name first.');
-      } else if (role === 'doctor') {
-        showError('Please enter your Full Name (e.g. Dr. Priya Sharma) first.');
-      } else if (role === 'nurse') {
-        showError('Please enter your Full Name first.');
-      } else if (role === 'insurance') {
-        showError('Please enter your Organization or Manager Name first.');
-      } else {
-        showError('Please enter your Full Name first.');
-      }
-      return;
-    }
-
-    setOtpLoading(true);
+    setOtpSending(true);
+    setOtpError('');
     clearError();
     try {
-      await authApi.sendOtp(email.trim(), candidateName || undefined, role);
+      await authApi.sendOtp(trimmedEmail, candidateName || undefined, role);
       setIsOtpSent(true);
+      setOtpCode('');
       setOtpCountdown(60);
-      showGlobalToast(`Verification code sent to ${email.trim()}. Please check your inbox or spam folder.`, 'success');
+      setOtpExpirySeconds(300); // 5 minutes matches server OTP TTL
+      showGlobalToast(`Verification code sent to ${trimmedEmail}. Please check your inbox or spam folder.`, 'success');
       setTimeout(() => {
         otpInputRefs.current[0]?.focus();
       }, 100);
     } catch (err: any) {
-      showError(err?.message || 'Unable to send verification code. Please try again.');
+      const msg = err?.message || 'Unable to send verification code. Please try again.';
+      setOtpError(msg);
+      showError(msg);
+      showGlobalToast(msg, 'error');
     } finally {
-      setOtpLoading(false);
+      setOtpSending(false);
     }
   };
 
@@ -828,22 +890,229 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   };
 
   const handleVerifyOtp = async () => {
-    if (!otpCode || otpCode.trim().length !== 6) {
-      showError('Please enter the full 6-digit verification code.');
+    if (!isOtpSent) {
+      const msg = "Please click 'Send OTP' above to request a verification code first.";
+      setOtpError(msg);
+      showError(msg);
       return;
     }
-    setOtpLoading(true);
+    if (otpExpirySeconds === 0) {
+      const msg = 'This verification code has expired. Please request a new code.';
+      setOtpError(msg);
+      showError(msg);
+      return;
+    }
+    if (!otpCode || otpCode.trim().length !== 6) {
+      const msg = 'Please enter the full 6-digit verification code.';
+      setOtpError(msg);
+      showError(msg);
+      return;
+    }
+    setOtpVerifying(true);
+    setOtpError('');
     clearError();
     try {
       await authApi.verifyOtp(email.trim(), otpCode.trim());
       setIsEmailVerified(true);
+      setOtpExpirySeconds(0);
+      setOtpCountdown(0);
+      setOtpError('');
       showGlobalToast('✓ Email verified successfully!', 'success');
     } catch (err: any) {
-      showError(err?.message || 'Invalid or expired verification code.');
+      const msg = err?.message || 'Invalid or expired verification code.';
+      setOtpError(msg);
+      showError(msg);
+      showGlobalToast(msg, 'error');
     } finally {
-      setOtpLoading(false);
+      setOtpVerifying(false);
     }
   };
+
+  // Shared Email Verification card used across both Patient Step 1 and Non-Patient Registration
+  const renderEmailVerificationCard = (isPatientStep: boolean) => (
+    <div className="rounded-2xl bg-white border border-slate-200/90 shadow-xs overflow-hidden">
+      {/* CARD HEADER BAR */}
+      <div className="px-4 py-3 bg-slate-50/80 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <div className="w-7 h-7 rounded-lg bg-[#00a896]/10 border border-[#00a896]/20 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-4 h-4 text-[#00a896]" />
+          </div>
+          <div>
+            <h5 className="text-xs font-bold text-slate-800 leading-tight">Email Verification</h5>
+            <p className="text-[11px] text-slate-400 leading-tight">
+              {isEmailVerified
+                ? 'Identity confirmed'
+                : isOtpSent
+                ? '6-digit security code'
+                : '5-minute one-time passcode'}
+            </p>
+          </div>
+        </div>
+
+        {isEmailVerified ? (
+          <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
+            <Check className="w-3 h-3 stroke-[3]" />
+            <span>Verified</span>
+          </span>
+        ) : isOtpSent ? (
+          otpExpirySeconds > 0 ? (
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono font-bold border ${
+                otpExpirySeconds <= 60
+                  ? 'bg-rose-50 text-rose-700 border-rose-200 animate-pulse'
+                  : otpExpirySeconds <= 120
+                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                  : 'bg-teal-50 text-teal-700 border-teal-200'
+              }`}
+            >
+              <Clock className="w-3 h-3" />
+              <span>Expires in {formatOtpTimer(otpExpirySeconds)}</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+              <Clock className="w-3 h-3" />
+              <span>Code Expired</span>
+            </span>
+          )
+        ) : (
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white text-slate-500 border border-slate-200 shadow-2xs">
+            <Clock className="w-3 h-3 text-[#00a896]" />
+            <span>Valid for 5 mins</span>
+          </span>
+        )}
+      </div>
+
+      {/* CARD BODY */}
+      <div className="p-4 space-y-3.5">
+        {!isEmailVerified && (
+          <>
+            {otpSending ? (
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-slate-600 text-xs font-medium flex items-center gap-2">
+                <div className="w-3.5 h-3.5 border-2 border-[#00a896] border-t-transparent rounded-full animate-spin shrink-0" />
+                <span>Sending 6-digit verification code to <strong>{email.trim()}</strong>...</span>
+              </div>
+            ) : isOtpSent && otpExpirySeconds > 0 ? (
+              <div className="p-2.5 rounded-xl bg-teal-50/70 border border-teal-200/80 text-teal-800 text-xs font-medium flex items-center gap-2">
+                <Mail className="w-3.5 h-3.5 text-[#00a896] shrink-0" />
+                <span>
+                  Code dispatched to <strong>{email.trim()}</strong>. Please check your inbox or spam folder.
+                </span>
+              </div>
+            ) : isOtpSent && otpExpirySeconds === 0 ? (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                <span>Your 5-minute verification code has expired. Click Resend Code below to get a new one.</span>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">
+                Click <strong className="text-slate-700">'Send OTP'</strong> above to receive a 6-digit verification code valid for <strong className="text-slate-700">5 minutes</strong>.
+              </p>
+            )}
+          </>
+        )}
+
+        {/* INLINE OTP ERROR BANNER */}
+        {otpError && !isEmailVerified && (
+          <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
+            <span>{otpError}</span>
+          </div>
+        )}
+
+        {/* 6-DIGIT OTP BOXES (3 - 3 GROUPED) */}
+        {!isEmailVerified && (
+          <div className="space-y-3.5 pt-0.5">
+            <div className="flex items-center justify-center gap-1.5 sm:gap-2" onPaste={handleOtpPaste}>
+              {[0, 1, 2, 3, 4, 5].map((index) => {
+                const char = otpCode[index] && otpCode[index] !== ' ' ? otpCode[index] : '';
+                const isFilled = char !== '';
+                return (
+                  <React.Fragment key={index}>
+                    {index === 3 && (
+                      <span className="text-slate-300 font-bold px-0.5 sm:px-1 select-none">—</span>
+                    )}
+                    <input
+                      ref={(el) => { otpInputRefs.current[index] = el; }}
+                      {...(isPatientStep ? { 'data-nav': `otp-${index}`, 'data-otp-input': 'true' } : {})}
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={1}
+                      value={char}
+                      disabled={!isOtpSent || isEmailVerified}
+                      onChange={(e) => handleOtpBoxChange(index, e.target.value)}
+                      onKeyDown={(e) => handleOtpKeyDown(index, e)}
+                      className={`w-10 sm:w-11 h-12 text-center text-lg font-extrabold rounded-xl transition-all font-mono focus:outline-none ${
+                        !isOtpSent
+                          ? 'bg-slate-50 border border-slate-200/90 text-slate-400 cursor-not-allowed'
+                          : isFilled
+                          ? 'bg-teal-50/40 border-2 border-[#00a896] text-slate-900 ring-2 ring-[#00a896]/10 shadow-2xs'
+                          : 'bg-white border border-slate-300 text-slate-900 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/20 shadow-2xs'
+                      }`}
+                    />
+                  </React.Fragment>
+                );
+              })}
+            </div>
+
+            {/* FOOTER ACTION BAR */}
+            <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-2.5">
+              <button
+                {...(isPatientStep ? { 'data-nav': 'verifyOtp' } : {})}
+                type="button"
+                onClick={handleVerifyOtp}
+                disabled={otpVerifying || otpSending || !isOtpSent || !otpCode || otpCode.trim().length !== 6 || isEmailVerified || otpExpirySeconds === 0}
+                className="w-full sm:w-auto px-5 h-10 rounded-xl text-xs font-bold bg-[#00a896] hover:bg-teal-600 text-white shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {otpVerifying ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <span>Verifying...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                    <span>Verify Email</span>
+                  </>
+                )}
+              </button>
+
+              {isOtpSent ? (
+                otpCountdown > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-100 border border-slate-200 text-slate-600 font-mono text-[11px] font-bold">
+                    <Clock className="w-3 h-3 text-[#00a896]" />
+                    <span>Resend in {formatOtpTimer(otpCountdown)}</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSendOtp}
+                    disabled={otpSending || otpVerifying || isEmailVerified}
+                    className="text-xs font-semibold text-[#00a896] hover:text-teal-700 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+                  >
+                    <RotateCw className={`w-3.5 h-3.5 ${otpSending ? 'animate-spin' : ''}`} />
+                    <span>{otpSending ? 'Sending...' : 'Resend Code'}</span>
+                  </button>
+                )
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
+                  <ShieldCheck className="w-3.5 h-3.5 text-slate-300" />
+                  <span>{otpSending ? 'Dispatching code...' : 'Awaiting OTP dispatch'}</span>
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* SUCCESS STATE */}
+        {isEmailVerified && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
+            <Check className="w-4 h-4 text-emerald-600 stroke-[3]" />
+            <span>{isPatientStep ? 'Email address verified successfully!' : 'Email address successfully verified! You may proceed with registration.'}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 
   // Step 1 (Account & Verification) -> Step 2 (Personal Info) Advancement
   const handleProceedToStep2 = () => {
@@ -1930,6 +2199,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                                     onChange={(e) => {
                                       setEmail(e.target.value);
                                       if (isEmailVerified) setIsEmailVerified(false);
+                                      if (isOtpSent) setIsOtpSent(false);
+                                      setOtpCountdown(0);
+                                      setOtpExpirySeconds(0);
+                                      setOtpCode('');
+                                      setOtpError('');
                                       clearError();
                                     }}
                                     className={inputWithIconClass}
@@ -1939,11 +2213,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                                   data-nav="sendOtp"
                                   type="button"
                                   onClick={handleSendOtp}
-                                  disabled={otpLoading || otpCountdown > 0 || isEmailVerified}
-                                  className="px-4 h-12 rounded-xl text-xs font-bold bg-[#00a896] hover:bg-teal-600 text-white shadow-sm transition-all flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                                  disabled={otpSending || otpVerifying || otpCountdown > 0 || isEmailVerified}
+                                  className="px-4 h-12 rounded-xl text-xs font-bold bg-[#00a896] hover:bg-teal-600 text-white shadow-sm transition-all flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
-                                  {otpLoading ? (
-                                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                  {otpSending ? (
+                                    <>
+                                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                      <span>Sending...</span>
+                                    </>
                                   ) : otpCountdown > 0 ? (
                                     `Resend in ${otpCountdown}s`
                                   ) : isEmailVerified ? (
@@ -2039,105 +2316,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                             </div>
 
                             {/* EMAIL OTP VERIFICATION SECTION */}
-                            <div className="p-4 rounded-2xl bg-slate-50/90 border border-slate-200/90 space-y-3">
-                              <div className="flex items-center justify-between">
-                                <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                                  <ShieldCheck className="w-4 h-4 text-[#00a896]" />
-                                  <span>Email Verification</span>
-                                </span>
-                                {isEmailVerified ? (
-                                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 border border-emerald-300 flex items-center gap-1">
-                                    <Check className="w-3 h-3 stroke-[3]" />
-                                    <span>Verified</span>
-                                  </span>
-                                ) : isOtpSent ? (
-                                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-700 border border-amber-200">
-                                    Code Dispatched
-                                  </span>
-                                ) : (
-                                  <span className="text-[11px] text-slate-400">
-                                    Verification Required
-                                  </span>
-                                )}
-                              </div>
-
-                              <p className="text-xs text-slate-500">
-                                {isOtpSent 
-                                  ? "We've sent a 6-digit verification code to your email address." 
-                                  : "Click 'Send OTP' above to receive your 6-digit security code."}
-                              </p>
-
-                              {/* OTP STATUS NOTICE */}
-                              {isOtpSent && !isEmailVerified && (
-                                <div className="p-2.5 rounded-xl bg-teal-50/80 border border-teal-200/80 text-teal-800 text-xs font-medium flex items-center gap-2">
-                                  <span>📬</span>
-                                  <span>Verification code dispatched to <strong>{email.trim()}</strong>. Please check your inbox or spam/junk folder.</span>
-                                </div>
-                              )}
-
-                              {/* 6-DIGIT OTP BOXES: [ _ ] [ _ ] [ _ ] [ _ ] [ _ ] [ _ ] */}
-                              {!isEmailVerified && (
-                                <div className="space-y-3 pt-1">
-                                  <div className="flex items-center justify-center gap-2 sm:gap-2.5" onPaste={handleOtpPaste}>
-                                    {[0, 1, 2, 3, 4, 5].map((index) => {
-                                      const char = otpCode[index] && otpCode[index] !== ' ' ? otpCode[index] : '';
-                                      return (
-                                        <input
-                                          key={index}
-                                          ref={(el) => { otpInputRefs.current[index] = el; }}
-                                          data-nav={`otp-${index}`}
-                                          data-otp-input="true"
-                                          type="text"
-                                          inputMode="numeric"
-                                          maxLength={1}
-                                          value={char}
-                                          disabled={!isOtpSent || isEmailVerified}
-                                          onChange={(e) => handleOtpBoxChange(index, e.target.value)}
-                                          onKeyDown={(e) => handleOtpKeyDown(index, e)}
-                                          className="w-10 sm:w-12 h-12 text-center text-lg font-black text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/20 transition-all font-mono disabled:bg-slate-100 disabled:cursor-not-allowed shadow-xs"
-                                        />
-                                      );
-                                    })}
-                                  </div>
-
-                                  <div className="flex flex-col sm:flex-row items-center justify-between gap-2 pt-1">
-                                    <button
-                                      data-nav="verifyOtp"
-                                      type="button"
-                                      onClick={handleVerifyOtp}
-                                      disabled={otpLoading || !otpCode || otpCode.trim().length !== 6 || isEmailVerified}
-                                      className="w-full sm:w-auto px-5 h-10 rounded-xl text-xs font-bold bg-[#00a896] hover:bg-teal-600 text-white shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                    >
-                                      {otpLoading ? (
-                                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                                      ) : (
-                                        <>
-                                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                                          <span>Verify Email</span>
-                                        </>
-                                      )}
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      onClick={handleSendOtp}
-                                      disabled={otpLoading || otpCountdown > 0 || isEmailVerified}
-                                      className="text-xs font-semibold text-teal-600 hover:text-teal-700 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
-                                    >
-                                      {otpCountdown > 0 ? `Resend code in ${otpCountdown}s` : 'Resend Code'}
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
-
-                              {/* SUCCESS STATE */}
-                              {isEmailVerified && (
-                                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
-                                  <Check className="w-4 h-4 text-emerald-600 stroke-[3]" />
-                                  <span>✓ Email verified successfully</span>
-                                </div>
-                              )}
-                            </div>
+                            {renderEmailVerificationCard(true)}
 
                             {/* STEP 1 ACTION: CONTINUE */}
                             <div className="pt-2 space-y-2">
@@ -2541,17 +2720,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
                             {/* TERMS CHECKBOX */}
                             <div className="pt-1">
-                              <label className="flex items-start gap-2.5 cursor-pointer text-xs font-medium text-slate-600">
-                                <input
-                                  type="checkbox"
-                                  checked={agreedTerms}
-                                  onChange={(e) => { setAgreedTerms(e.target.checked); clearError(); }}
-                                  className="w-4 h-4 rounded text-[#00a896] focus:ring-[#00a896] border-slate-300 mt-0.5 cursor-pointer"
-                                />
-                                <span className="leading-snug">
-                                  I agree to MediCare’s <span className="text-[#00a896] font-bold">Terms of Service</span> & <span className="text-[#00a896] font-bold">ABDM Healthcare Protocol</span>.
-                                </span>
-                              </label>
+                              {renderTermsAgreementCheckbox()}
                             </div>
 
                             {/* STEP 3 ACTIONS */}
@@ -3327,6 +3496,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                                 onChange={(e) => {
                                   setEmail(e.target.value);
                                   if (isEmailVerified) setIsEmailVerified(false);
+                                  if (isOtpSent) setIsOtpSent(false);
+                                  setOtpCountdown(0);
+                                  setOtpExpirySeconds(0);
+                                  setOtpCode('');
+                                  setOtpError('');
                                   clearError();
                                 }}
                                 className={inputWithIconClass}
@@ -3335,11 +3509,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                             <button
                               type="button"
                               onClick={handleSendOtp}
-                              disabled={otpLoading || otpCountdown > 0 || isEmailVerified}
-                              className="px-4 h-12 rounded-xl text-xs font-bold bg-[#00a896] hover:bg-teal-600 text-white shadow-sm transition-all flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                              disabled={otpSending || otpVerifying || otpCountdown > 0 || isEmailVerified}
+                              className="px-4 h-12 rounded-xl text-xs font-bold bg-[#00a896] hover:bg-teal-600 text-white shadow-sm transition-all flex items-center justify-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                             >
-                              {otpLoading ? (
-                                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                              {otpSending ? (
+                                <>
+                                  <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                  <span>Sending...</span>
+                                </>
                               ) : otpCountdown > 0 ? (
                                 `Resend in ${otpCountdown}s`
                               ) : isEmailVerified ? (
@@ -3367,104 +3544,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       </div>
 
                       {/* EMAIL OTP VERIFICATION SECTION FOR NON-PATIENT REGISTRATION */}
-                      {mode === 'register' && (
-                        <div className="p-4 rounded-2xl bg-slate-50/90 border border-slate-200/90 space-y-3">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                              <ShieldCheck className="w-4 h-4 text-[#00a896]" />
-                              <span>Email Verification</span>
-                            </span>
-                            {isEmailVerified ? (
-                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 border border-emerald-300 flex items-center gap-1">
-                                <Check className="w-3 h-3 stroke-[3]" />
-                                <span>Verified</span>
-                              </span>
-                            ) : isOtpSent ? (
-                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-700 border border-amber-200">
-                                Code Dispatched
-                              </span>
-                            ) : (
-                              <span className="text-[11px] text-slate-400">
-                                Verification Required
-                              </span>
-                            )}
-                          </div>
-
-                          <p className="text-xs text-slate-500">
-                            {isOtpSent 
-                              ? "We've sent a 6-digit verification code to your email address." 
-                              : "Click 'Send OTP' above to receive your 6-digit security code."}
-                          </p>
-
-                          {/* OTP STATUS NOTICE */}
-                          {isOtpSent && !isEmailVerified && (
-                            <div className="p-2.5 rounded-xl bg-teal-50/80 border border-teal-200/80 text-teal-800 text-xs font-medium flex items-center gap-2">
-                              <span>📬</span>
-                              <span>Verification code dispatched to <strong>{email.trim()}</strong>. Please check your inbox or spam/junk folder.</span>
-                            </div>
-                          )}
-
-                          {/* 6-DIGIT OTP BOXES: [ _ ] [ _ ] [ _ ] [ _ ] [ _ ] [ _ ] */}
-                          {!isEmailVerified && (
-                            <div className="space-y-3 pt-1">
-                              <div className="flex items-center justify-center gap-2 sm:gap-2.5" onPaste={handleOtpPaste}>
-                                {[0, 1, 2, 3, 4, 5].map((index) => {
-                                  const char = otpCode[index] && otpCode[index] !== ' ' ? otpCode[index] : '';
-                                  return (
-                                    <input
-                                      key={index}
-                                      ref={(el) => { otpInputRefs.current[index] = el; }}
-                                      type="text"
-                                      inputMode="numeric"
-                                      maxLength={1}
-                                      value={char}
-                                      disabled={!isOtpSent || isEmailVerified}
-                                      onChange={(e) => handleOtpBoxChange(index, e.target.value)}
-                                      onKeyDown={(e) => handleOtpKeyDown(index, e)}
-                                      className="w-10 sm:w-12 h-12 text-center text-lg font-black text-slate-900 bg-white border border-slate-300 rounded-xl focus:outline-none focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/20 transition-all font-mono disabled:bg-slate-100 disabled:cursor-not-allowed shadow-xs"
-                                    />
-                                  );
-                                })}
-                              </div>
-
-                              <div className="flex flex-col sm:flex-row items-center justify-between gap-2 pt-1">
-                                <button
-                                  type="button"
-                                  onClick={handleVerifyOtp}
-                                  disabled={otpLoading || !otpCode || otpCode.trim().length !== 6 || isEmailVerified}
-                                  className="w-full sm:w-auto px-5 h-10 rounded-xl text-xs font-bold bg-[#00a896] hover:bg-teal-600 text-white shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                                >
-                                  {otpLoading ? (
-                                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                                  ) : (
-                                    <>
-                                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                                      <span>Verify Email</span>
-                                    </>
-                                  )}
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={handleSendOtp}
-                                  disabled={otpLoading || otpCountdown > 0 || isEmailVerified}
-                                  className="text-xs font-semibold text-teal-600 hover:text-teal-700 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
-                                >
-                                  {otpCountdown > 0 ? `Resend code in ${otpCountdown}s` : 'Resend Code'}
-                                </button>
-                              </div>
-                            </div>
-                          )}
-
-                          {/* SUCCESS STATE */}
-                          {isEmailVerified && (
-                            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
-                              <Check className="w-4 h-4 text-emerald-600 stroke-[3]" />
-                              <span>Email address successfully verified! You may proceed with registration.</span>
-                            </div>
-                          )}
-                        </div>
-                      )}
+                      {mode === 'register' && renderEmailVerificationCard(false)}
 
                       {/* PASSWORD & CONFIRM PASSWORD (SIDE-BY-SIDE IN REGISTER, SINGLE IN LOGIN) */}
                       {mode === 'register' ? (
@@ -3615,17 +3695,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                             </button>
                           </>
                         ) : (
-                          <label className="flex items-start gap-2 cursor-pointer text-xs font-semibold text-slate-600">
-                            <input
-                              type="checkbox"
-                              checked={agreedTerms}
-                              onChange={(e) => setAgreedTerms(e.target.checked)}
-                              className="w-4 h-4 rounded text-[#00a896] focus:ring-[#00a896] border-slate-300 mt-0.5 cursor-pointer"
-                            />
-                            <span className="leading-snug">
-                              I agree to MediCare’s <span className="text-[#00a896] font-bold">Terms of Service</span> & <span className="text-[#00a896] font-bold">ABDM Healthcare Protocol</span>.
-                            </span>
-                          </label>
+                          renderTermsAgreementCheckbox()
                         )}
                       </div>
 
@@ -3712,17 +3782,30 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 )}
               </p>
 
-              {/* HOSPITAL MANAGEMENT PORTAL LINK */}
-              <div className="pt-3 mt-2 border-t border-slate-100 flex items-center justify-center gap-1.5 text-xs text-slate-500">
-                <span>Managing a Hospital or Medical Center?</span>
+              {/* DB-BACKED COMPLIANCE & LEGAL LINKS (ALL PORTALS) */}
+              <div className="pt-3 mt-2 border-t border-slate-100 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-slate-400 font-medium">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (onNavigate) onNavigate('hospital/login');
-                  }}
-                  className="font-bold text-[#00a896] hover:underline cursor-pointer"
+                  onClick={(e) => openLegalModal('terms', e)}
+                  className="hover:text-[#00a896] hover:underline cursor-pointer"
                 >
-                  Hospital Portal →
+                  Terms of Service
+                </button>
+                <span>•</span>
+                <button
+                  type="button"
+                  onClick={(e) => openLegalModal('abdm', e)}
+                  className="hover:text-[#00a896] hover:underline cursor-pointer"
+                >
+                  ABDM Healthcare Protocol
+                </button>
+                <span>•</span>
+                <button
+                  type="button"
+                  onClick={(e) => openLegalModal('privacy', e)}
+                  className="hover:text-[#00a896] hover:underline cursor-pointer"
+                >
+                  Privacy Policy
                 </button>
               </div>
             </div>
@@ -3730,6 +3813,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
         </div>
       </div>
+
+      <TermsProtocolModal
+        isOpen={isLegalModalOpen}
+        portal={role}
+        initialTab={legalModalTab}
+        onClose={() => setIsLegalModalOpen(false)}
+        onAccept={() => {
+          setAgreedTerms(true);
+          clearError();
+        }}
+      />
     </div>
   );
 };

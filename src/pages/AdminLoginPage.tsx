@@ -19,6 +19,7 @@ import { Logo } from '../components/ui/Logo';
 import { authApi } from '../services/dhrApis';
 import { setAuthToken } from '../services/apiClient';
 import { safeLocalStorageSet } from '../utils/safeStorage';
+import { TermsProtocolModal, type LegalTab } from '../components/auth/TermsProtocolModal';
 
 interface AdminLoginPageProps {
   onNavigateHome: () => void;
@@ -47,6 +48,8 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalTab>('terms');
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -341,9 +344,50 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
       </main>
 
       {/* FOOTER */}
-      <footer className="py-4 text-center text-xs text-slate-400 dark:text-slate-600 border-t border-slate-200 dark:border-slate-900 font-mono">
-        © 2026 MediCare Digital Health Records • Admin Directorate System
+      <footer className="py-4 text-center text-xs text-slate-400 dark:text-slate-600 border-t border-slate-200 dark:border-slate-900 font-mono space-y-1.5">
+        <div>© 2026 MediCare Digital Health Records • Admin Directorate System</div>
+        <div className="flex items-center justify-center gap-3 text-[11px] font-sans">
+          <button
+            type="button"
+            onClick={() => {
+              setLegalModalTab('terms');
+              setIsLegalModalOpen(true);
+            }}
+            className="hover:text-[#00a896] hover:underline cursor-pointer"
+          >
+            Terms of Service
+          </button>
+          <span>•</span>
+          <button
+            type="button"
+            onClick={() => {
+              setLegalModalTab('abdm');
+              setIsLegalModalOpen(true);
+            }}
+            className="hover:text-[#00a896] hover:underline cursor-pointer"
+          >
+            ABDM Protocol
+          </button>
+          <span>•</span>
+          <button
+            type="button"
+            onClick={() => {
+              setLegalModalTab('privacy');
+              setIsLegalModalOpen(true);
+            }}
+            className="hover:text-[#00a896] hover:underline cursor-pointer"
+          >
+            Privacy Policy
+          </button>
+        </div>
       </footer>
+
+      <TermsProtocolModal
+        isOpen={isLegalModalOpen}
+        portal="admin"
+        initialTab={legalModalTab}
+        onClose={() => setIsLegalModalOpen(false)}
+      />
 
     </div>
   );

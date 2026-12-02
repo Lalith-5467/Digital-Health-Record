@@ -201,7 +201,7 @@ export class AuthService {
     // Generate cryptographically secure 6-digit numeric OTP
     const code = crypto.randomInt(100000, 999999).toString();
     const codeHash = hashSha256(code);
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
 
     // Remove previous unverified OTPs for this email & purpose and insert new record in MySQL
     await prisma.$transaction([

@@ -3,7 +3,45 @@ import crypto from 'crypto';
 import { LiveKitService } from '../services/livekit.service';
 import { prisma } from '../config/prisma';
 import { VideoConsultationStatus } from '@prisma/client';
-import { emitVideoConsultationEvent } from '../socket';
+import { emitVideoConsultationEvent, emitVideoConsultationChatMessage } from '../socket';
+
+const ACTIVE_CONSULTATION_STATUSES: VideoConsultationStatus[] = [
+  VideoConsultationStatus.PENDING,
+  VideoConsultationStatus.ACCEPTED,
+  VideoConsultationStatus.WAITING_FOR_PATIENT,
+  VideoConsultationStatus.WAITING_FOR_DOCTOR,
+  VideoConsultationStatus.IN_PROGRESS,
+];
+
+const STALE_PENDING_MS = 15 * 60 * 1000;
+const STALE_UNSTARTED_ACCEPTED_MS = 30 * 60 * 1000;
+const STALE_IN_PROGRESS_MS = 4 * 60 * 60 * 1000;
+
+function isConsultationStale(c: {
+  status: VideoConsultationStatus;
+  createdAt: Date;
+  updatedAt: Date;
+  acceptedAt: Date | null;
+  startedAt: Date | null;
+}, nowMs: number): boolean {
+  if (c.status === VideoConsultationStatus.PENDING) {
+    return nowMs - new Date(c.createdAt).getTime() > STALE_PENDING_MS;
+  }
+  if (
+    (c.status === VideoConsultationStatus.ACCEPTED ||
+      c.status === VideoConsultationStatus.WAITING_FOR_PATIENT ||
+      c.status === VideoConsultationStatus.WAITING_FOR_DOCTOR) &&
+    !c.startedAt
+  ) {
+    const refTime = c.acceptedAt || c.updatedAt || c.createdAt;
+    return nowMs - new Date(refTime).getTime() > STALE_UNSTARTED_ACCEPTED_MS;
+  }
+  if (c.status === VideoConsultationStatus.IN_PROGRESS) {
+    const refTime = c.startedAt || c.updatedAt || c.createdAt;
+    return nowMs - new Date(refTime).getTime() > STALE_IN_PROGRESS_MS;
+  }
+  return false;
+}
 
 /**
  * Helper to resolve patient profile from authenticated user
@@ -65,14 +103,46 @@ export const requestVideoConsultation = async (req: Request, res: Response): Pro
       return;
     }
 
-    // Check if patient already has an active pending/in-progress video consultation with this doctor
-    const existingActive = await prisma.videoConsultation.findFirst({
+    // Check active consultations for this patient & doctor (including WAITING_*), safely expiring stale records without deleting history
+    const activeCandidates = await prisma.videoConsultation.findMany({
       where: {
         patientId: patient.id,
         doctorId: doctor.id,
-        status: { in: [VideoConsultationStatus.PENDING, VideoConsultationStatus.ACCEPTED, VideoConsultationStatus.IN_PROGRESS] },
+        status: { in: ACTIVE_CONSULTATION_STATUSES },
       },
+      include: {
+        patient: { select: { id: true, fullName: true, gender: true, bloodGroup: true } },
+        doctor: { select: { id: true, fullName: true, speciality: true, hospital: true } },
+      },
+      orderBy: { createdAt: 'desc' },
     });
+
+    const nowMs = Date.now();
+    let existingActive: (typeof activeCandidates)[number] | null = null;
+
+    for (const candidate of activeCandidates) {
+      if (isConsultationStale(candidate, nowMs)) {
+        const expired = await prisma.videoConsultation.update({
+          where: { id: candidate.id },
+          data: {
+            status: VideoConsultationStatus.EXPIRED,
+            endedAt: new Date(nowMs),
+          },
+        });
+        emitVideoConsultationEvent({
+          event: 'call:status-changed',
+          consultationId: expired.id,
+          patientId: expired.patientId,
+          doctorId: expired.doctorId,
+          roomId: expired.roomId,
+          status: expired.status,
+          consultation: expired,
+          timestamp: new Date().toISOString(),
+        });
+      } else if (!existingActive) {
+        existingActive = candidate;
+      }
+    }
 
     if (existingActive) {
       res.status(409).json({
@@ -256,6 +326,10 @@ export const acceptVideoConsultation = async (req: Request, res: Response): Prom
         throw new Error(`INVALID_STATUS:${consultation.status}`);
       }
 
+      if (isConsultationStale(consultation, Date.now())) {
+        throw new Error('EXPIRED_PENDING');
+      }
+
       const uniqueRoomId = `tele-${consultation.id.slice(-8)}-${crypto.randomBytes(4).toString('hex')}`;
 
       return tx.videoConsultation.update({
@@ -300,6 +374,29 @@ export const acceptVideoConsultation = async (req: Request, res: Response): Prom
     }
     if (error.message === 'FORBIDDEN') {
       res.status(403).json({ success: false, message: 'You are not authorized to accept this consultation' });
+      return;
+    }
+    if (error.message === 'EXPIRED_PENDING') {
+      try {
+        const expired = await prisma.videoConsultation.update({
+          where: { id: getParamId(req) },
+          data: { status: VideoConsultationStatus.EXPIRED, endedAt: new Date() },
+        });
+        emitVideoConsultationEvent({
+          event: 'call:status-changed',
+          consultationId: expired.id,
+          patientId: expired.patientId,
+          doctorId: expired.doctorId,
+          roomId: expired.roomId,
+          status: expired.status,
+          consultation: expired,
+          timestamp: new Date().toISOString(),
+        });
+      } catch {}
+      res.status(409).json({
+        success: false,
+        message: 'Cannot accept consultation: this request has expired',
+      });
       return;
     }
     if (error.message?.startsWith('INVALID_STATUS:')) {
@@ -423,6 +520,7 @@ export const cancelVideoConsultation = async (req: Request, res: Response): Prom
     if (
       consultation.status !== VideoConsultationStatus.PENDING &&
       consultation.status !== VideoConsultationStatus.ACCEPTED &&
+      consultation.status !== VideoConsultationStatus.WAITING_FOR_PATIENT &&
       consultation.status !== VideoConsultationStatus.WAITING_FOR_DOCTOR
     ) {
       res.status(409).json({
@@ -474,89 +572,113 @@ export const joinVideoConsultation = async (req: Request, res: Response): Promis
       return;
     }
 
-    const consultation = await prisma.videoConsultation.findUnique({
-      where: { id },
-      include: {
-        patient: { select: { id: true, userId: true, fullName: true } },
-        doctor: { select: { id: true, userId: true, fullName: true } },
-      },
+    // Atomic transaction prevents race when patient & doctor join concurrently from ACCEPTED
+    const txResult = await prisma.$transaction(async (tx) => {
+      const consultation = await tx.videoConsultation.findUnique({
+        where: { id },
+        include: {
+          patient: { select: { id: true, userId: true, fullName: true } },
+          doctor: { select: { id: true, userId: true, fullName: true } },
+        },
+      });
+
+      if (!consultation) {
+        return { kind: 'NOT_FOUND' as const };
+      }
+
+      const isPatient = consultation.patient.userId === userId;
+      const isDoctor = consultation.doctor.userId === userId;
+
+      if (!isPatient && !isDoctor) {
+        return { kind: 'FORBIDDEN' as const };
+      }
+
+      if (consultation.status === VideoConsultationStatus.PENDING) {
+        return { kind: 'PENDING' as const };
+      }
+
+      if (
+        consultation.status === VideoConsultationStatus.DECLINED ||
+        consultation.status === VideoConsultationStatus.CANCELLED ||
+        consultation.status === VideoConsultationStatus.COMPLETED ||
+        consultation.status === VideoConsultationStatus.EXPIRED
+      ) {
+        return { kind: 'CLOSED' as const, status: consultation.status };
+      }
+
+      let newStatus = consultation.status;
+      let newStartedAt = consultation.startedAt;
+
+      if (consultation.status === VideoConsultationStatus.ACCEPTED) {
+        newStatus = isPatient
+          ? VideoConsultationStatus.WAITING_FOR_DOCTOR
+          : VideoConsultationStatus.WAITING_FOR_PATIENT;
+      } else if (
+        (consultation.status === VideoConsultationStatus.WAITING_FOR_DOCTOR && isDoctor) ||
+        (consultation.status === VideoConsultationStatus.WAITING_FOR_PATIENT && isPatient)
+      ) {
+        newStatus = VideoConsultationStatus.IN_PROGRESS;
+        if (!newStartedAt) newStartedAt = new Date();
+      }
+
+      if (newStatus !== consultation.status || newStartedAt !== consultation.startedAt) {
+        const dbUpdated = await tx.videoConsultation.update({
+          where: { id },
+          data: {
+            status: newStatus,
+            startedAt: newStartedAt,
+          },
+          include: {
+            patient: { select: { id: true, userId: true, fullName: true } },
+            doctor: { select: { id: true, userId: true, fullName: true } },
+          },
+        });
+        return { kind: 'OK' as const, isDoctor, changed: true, consultation: dbUpdated };
+      }
+
+      return { kind: 'OK' as const, isDoctor, changed: false, consultation };
     });
 
-    if (!consultation) {
+    if (txResult.kind === 'NOT_FOUND') {
       res.status(404).json({ success: false, message: 'Consultation not found' });
       return;
     }
-
-    const isPatient = consultation.patient.userId === userId;
-    const isDoctor = consultation.doctor.userId === userId;
-
-    if (!isPatient && !isDoctor) {
+    if (txResult.kind === 'FORBIDDEN') {
       res.status(403).json({ success: false, message: 'You are not a participant in this consultation' });
       return;
     }
-
-    // Pending consultations cannot be joined before acceptance
-    if (consultation.status === VideoConsultationStatus.PENDING) {
+    if (txResult.kind === 'PENDING') {
       res.status(400).json({
         success: false,
         message: 'Cannot join room: Consultation is still PENDING and has not been accepted by the doctor yet',
       });
       return;
     }
-
-    // Closed consultations (declined, cancelled, completed, expired) cannot be rejoined
-    if (
-      consultation.status === VideoConsultationStatus.DECLINED ||
-      consultation.status === VideoConsultationStatus.CANCELLED ||
-      consultation.status === VideoConsultationStatus.COMPLETED ||
-      consultation.status === VideoConsultationStatus.EXPIRED
-    ) {
+    if (txResult.kind === 'CLOSED') {
       res.status(400).json({
         success: false,
-        message: `Cannot join room: Consultation is already ${consultation.status}`,
+        message: `Cannot join room: Consultation is already ${txResult.status}`,
       });
       return;
     }
 
-    // Status transition based on who joined:
-    // If ACCEPTED and patient joins first -> WAITING_FOR_DOCTOR
-    // If ACCEPTED and doctor joins first -> WAITING_FOR_PATIENT
-    // If already waiting for the other party and the second party joins -> IN_PROGRESS
-    let newStatus = consultation.status;
-    let newStartedAt = consultation.startedAt;
-
-    if (consultation.status === VideoConsultationStatus.ACCEPTED) {
-      newStatus = isPatient
-        ? VideoConsultationStatus.WAITING_FOR_DOCTOR
-        : VideoConsultationStatus.WAITING_FOR_PATIENT;
-    } else if (
-      (consultation.status === VideoConsultationStatus.WAITING_FOR_DOCTOR && isDoctor) ||
-      (consultation.status === VideoConsultationStatus.WAITING_FOR_PATIENT && isPatient)
-    ) {
-      newStatus = VideoConsultationStatus.IN_PROGRESS;
-      if (!newStartedAt) newStartedAt = new Date();
-    }
-
-    let updated = consultation;
-    if (newStatus !== consultation.status || newStartedAt !== consultation.startedAt) {
-      const dbUpdated = await prisma.videoConsultation.update({
-        where: { id },
-        data: {
-          status: newStatus,
-          startedAt: newStartedAt,
-        },
-        include: {
-          patient: { select: { id: true, userId: true, fullName: true } },
-          doctor: { select: { id: true, userId: true, fullName: true } },
-        },
+    if (txResult.changed) {
+      emitVideoConsultationEvent({
+        event: 'call:status-changed',
+        consultationId: txResult.consultation.id,
+        patientId: txResult.consultation.patientId,
+        doctorId: txResult.consultation.doctorId,
+        roomId: txResult.consultation.roomId,
+        status: txResult.consultation.status,
+        consultation: txResult.consultation,
+        timestamp: new Date().toISOString(),
       });
-      updated = dbUpdated;
     }
 
     res.status(200).json({
       success: true,
-      role: isDoctor ? 'DOCTOR' : 'PATIENT',
-      consultation: updated,
+      role: txResult.isDoctor ? 'DOCTOR' : 'PATIENT',
+      consultation: txResult.consultation,
     });
   } catch (error: any) {
     console.error('Error joining video consultation:', error);
@@ -572,44 +694,102 @@ export const endVideoConsultation = async (req: Request, res: Response): Promise
   try {
     const userId = req.user?.id;
     const id = getParamId(req);
+    const rawNotes = typeof req.body?.notes === 'string' ? req.body.notes.trim() : '';
 
     if (!userId) {
       res.status(401).json({ success: false, message: 'Authentication required' });
       return;
     }
 
-    const consultation = await prisma.videoConsultation.findUnique({
-      where: { id },
-      include: {
-        patient: { select: { id: true, userId: true } },
-        doctor: { select: { id: true, userId: true } },
-      },
+    const endableStatuses: VideoConsultationStatus[] = [
+      VideoConsultationStatus.ACCEPTED,
+      VideoConsultationStatus.WAITING_FOR_PATIENT,
+      VideoConsultationStatus.WAITING_FOR_DOCTOR,
+      VideoConsultationStatus.IN_PROGRESS,
+    ];
+
+    const txResult = await prisma.$transaction(async (tx) => {
+      const consultation = await tx.videoConsultation.findUnique({
+        where: { id },
+        include: {
+          patient: { select: { id: true, userId: true } },
+          doctor: { select: { id: true, userId: true } },
+        },
+      });
+
+      if (!consultation) {
+        return { kind: 'NOT_FOUND' as const };
+      }
+
+      const isPatient = consultation.patient.userId === userId;
+      const isDoctor = consultation.doctor.userId === userId;
+      if (!isPatient && !isDoctor) {
+        return { kind: 'FORBIDDEN' as const };
+      }
+
+      if (consultation.status === VideoConsultationStatus.COMPLETED) {
+        // Idempotent completion: preserve original COMPLETED state, endedAt, durationSeconds & notes
+        return { kind: 'ALREADY_COMPLETED' as const, consultation };
+      }
+
+      if (!endableStatuses.includes(consultation.status)) {
+        return { kind: 'INVALID_STATUS' as const, status: consultation.status };
+      }
+
+      const endedAt = new Date();
+      // Compute duration strictly from reliable server-side timestamps (never trusting browser duration)
+      const computedDurationSeconds = consultation.startedAt
+        ? Math.max(0, Math.round((endedAt.getTime() - new Date(consultation.startedAt).getTime()) / 1000))
+        : 0;
+
+      // Persist doctor clinical notes only when an authorized Doctor provides non-empty notes
+      const doctorNotes = isDoctor && rawNotes.length > 0 ? rawNotes : undefined;
+
+      const updated = await tx.videoConsultation.update({
+        where: { id },
+        data: {
+          status: VideoConsultationStatus.COMPLETED,
+          endedAt,
+          durationSeconds: computedDurationSeconds,
+          ...(doctorNotes !== undefined ? { notes: doctorNotes } : {}),
+        },
+      });
+
+      return { kind: 'COMPLETED_NOW' as const, consultation: updated };
     });
 
-    if (!consultation) {
+    if (txResult.kind === 'NOT_FOUND') {
       res.status(404).json({ success: false, message: 'Consultation not found' });
       return;
     }
-
-    const isParticipant = consultation.patient.userId === userId || consultation.doctor.userId === userId;
-    if (!isParticipant) {
+    if (txResult.kind === 'FORBIDDEN') {
       res.status(403).json({ success: false, message: 'You are not a participant in this consultation' });
       return;
     }
+    if (txResult.kind === 'INVALID_STATUS') {
+      res.status(409).json({
+        success: false,
+        message: `Cannot end consultation in current status: ${txResult.status}`,
+      });
+      return;
+    }
+    if (txResult.kind === 'ALREADY_COMPLETED') {
+      res.status(200).json({
+        success: true,
+        message: 'Consultation already completed',
+        consultation: txResult.consultation,
+      });
+      return;
+    }
 
-    const updated = await prisma.videoConsultation.update({
-      where: { id },
-      data: {
-        status: VideoConsultationStatus.COMPLETED,
-        endedAt: new Date(),
-      },
-    });
+    const updated = txResult.consultation;
 
     emitVideoConsultationEvent({
       event: 'call:ended',
       consultationId: updated.id,
       patientId: updated.patientId,
       doctorId: updated.doctorId,
+      roomId: updated.roomId,
       status: updated.status,
       consultation: updated,
       timestamp: new Date().toISOString(),
@@ -882,7 +1062,7 @@ export const getLiveKitToken = async (req: Request, res: Response): Promise<void
   }
 };
 
-async function assertVideoConsultationParticipant(consultationId: string, userId: string, role: string) {
+async function assertVideoConsultationParticipant(consultationId: string, userId: string, _role?: string) {
   const consultation = await prisma.videoConsultation.findUnique({
     where: { id: consultationId },
     include: {
@@ -894,8 +1074,6 @@ async function assertVideoConsultationParticipant(consultationId: string, userId
     return { status: 404 as const, message: 'Video consultation not found', consultation: null };
   }
   if (
-    role === 'ADMIN' ||
-    role === 'SUPER_ADMIN' ||
     consultation.patient.userId === userId ||
     consultation.doctor.userId === userId
   ) {
@@ -931,20 +1109,41 @@ export const postConsultationMessage = async (req: Request, res: Response): Prom
       res.status(check.status).json({ success: false, message: check.message });
       return;
     }
-    const { text, senderName } = req.body;
+    const { text, senderName, clientTempId } = req.body;
     if (!text || !String(text).trim()) {
       res.status(400).json({ success: false, message: 'Message text is required' });
       return;
     }
+    const isDoctorSender = check.consultation.doctor.userId === userId;
+    const effectiveRole = isDoctorSender ? 'DOCTOR' : 'PATIENT';
     const created = await prisma.consultationMessage.create({
       data: {
         videoConsultationId: id,
         senderUserId: userId,
-        senderRole: String(req.user!.role),
+        senderRole: effectiveRole,
         senderName: senderName || req.user!.email,
         text: String(text).trim(),
       },
     });
+
+    emitVideoConsultationChatMessage({
+      consultationId: id,
+      patientUserId: check.consultation.patient.userId,
+      doctorUserId: check.consultation.doctor.userId,
+      roomId: check.consultation.roomId,
+      message: {
+        id: created.id,
+        sender: isDoctorSender ? 'Doctor' : 'Patient',
+        senderRole: effectiveRole,
+        senderName: created.senderName || (isDoctorSender ? 'Doctor' : 'Patient'),
+        text: created.text,
+        timestamp: created.createdAt.toISOString(),
+        createdAt: created.createdAt.toISOString(),
+        isRead: true,
+        ...(typeof clientTempId === 'string' && clientTempId ? { clientTempId } : {}),
+      },
+    });
+
     res.status(201).json({ success: true, data: created });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message || 'Failed to save message' });

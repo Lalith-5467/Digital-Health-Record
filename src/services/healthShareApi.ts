@@ -100,7 +100,7 @@ export const healthShareApi = {
   // 1. Patient generates secure temporary QR token
   generateQRToken: async (
     durationMinutes = 30,
-    patientHint?: { patientName?: string; abhaId?: string; patientId?: string }
+    patientHint?: { patientName?: string; abhaId?: string; patientId?: string; regenerate?: boolean }
   ): Promise<QRTokenResponse> => {
     const res = await apiClient.post<QRTokenResponse>('/health-share/generate-qr', {
       durationMinutes,

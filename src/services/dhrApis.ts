@@ -698,8 +698,42 @@ export interface SystemSettingsEntity {
   rbacMatrix?: Record<string, Record<string, boolean>>;
 }
 
+export interface LegalSectionItem {
+  heading: string;
+  body: string;
+  icon?: string;
+}
+
+export interface LegalDocumentEntity {
+  id: string;
+  portal: string;
+  slug: string;
+  title: string;
+  subtitle: string | null;
+  badgeText: string | null;
+  version: string;
+  effectiveDate: string;
+  summaryBanner: string;
+  sections: LegalSectionItem[];
+  displayOrder: number;
+  updatedAt: string;
+}
+
 export const settingsApi = {
   getSettings: () => apiClient.get<SystemSettingsEntity>('/settings'),
+  getLegalDocuments: (portal?: string) =>
+    apiClient.get<LegalDocumentEntity[]>(
+      portal ? `/settings/legal?portal=${encodeURIComponent(portal)}` : '/settings/legal'
+    ),
+  getLegalDocumentBySlug: (slug: string, portal?: string) =>
+    apiClient.get<LegalDocumentEntity>(
+      portal ? `/settings/legal/${slug}?portal=${encodeURIComponent(portal)}` : `/settings/legal/${slug}`
+    ),
+  updateLegalDocument: (slug: string, data: Partial<LegalDocumentEntity>, portal?: string) =>
+    apiClient.put<LegalDocumentEntity>(
+      portal ? `/settings/legal/${slug}?portal=${encodeURIComponent(portal)}` : `/settings/legal/${slug}`,
+      portal ? { ...data, portal } : data
+    ),
   getAdminSettings: () => apiClient.get<SystemSettingsEntity>('/admin/settings'),
   updateSettings: (data: any) => apiClient.put<SystemSettingsEntity>('/admin/settings', data),
   publishDraft: () => apiClient.post<any>('/admin/settings/publish', {}),

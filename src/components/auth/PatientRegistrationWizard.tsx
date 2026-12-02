@@ -28,12 +28,14 @@ import {
   Shield,
   KeyRound,
   RotateCw,
+  Clock,
   FileCheck2
 } from 'lucide-react';
 import { authApi } from '../../services/dhrApis';
 import { setAuthToken, clearAuthToken } from '../../services/apiClient';
 import { showGlobalToast } from '../common/GlobalToastManager';
 import { AUTH_CONFIG } from '../../config/authConfig';
+import { TermsProtocolModal, type LegalTab } from './TermsProtocolModal';
 
 interface PatientRegistrationWizardProps {
   onNavigateHome: () => void;
@@ -76,8 +78,10 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
   const [otpCode, setOtpCode] = useState('');
   const [isOtpSent, setIsOtpSent] = useState(false);
   const [isEmailVerified, setIsEmailVerified] = useState(false);
-  const [otpLoading, setOtpLoading] = useState(false);
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
   const [otpCountdown, setOtpCountdown] = useState(0);
+  const [otpExpirySeconds, setOtpExpirySeconds] = useState(0);
 
   // -------------------------------------------------------------
   // STEP 3: HEALTH INFORMATION STATES
@@ -98,6 +102,8 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
   const [errorMsg, setErrorMsg] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [isCompleted, setIsCompleted] = useState(false);
+  const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalTab>('terms');
 
   // Maximum allowed date of birth = Today (No future dates)
   const maxDobDate = useMemo(() => {
@@ -197,57 +203,89 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
     let timer: any;
     if (otpCountdown > 0) {
       timer = setInterval(() => {
-        setOtpCountdown((c) => c - 1);
+        setOtpCountdown((c) => Math.max(0, c - 1));
       }, 1000);
     }
     return () => clearInterval(timer);
   }, [otpCountdown]);
+
+  // Countdown timer for OTP 10-minute validity
+  useEffect(() => {
+    let expiryTimer: any;
+    if (otpExpirySeconds > 0 && isOtpSent && !isEmailVerified) {
+      expiryTimer = setInterval(() => {
+        setOtpExpirySeconds((s) => Math.max(0, s - 1));
+      }, 1000);
+    }
+    return () => clearInterval(expiryTimer);
+  }, [otpExpirySeconds, isOtpSent, isEmailVerified]);
+
+  const formatOtpTimer = (totalSeconds: number): string => {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
 
   // -------------------------------------------------------------
   // EMAIL VERIFICATION HANDLERS (READY FOR FEATURE TOGGLE)
   // -------------------------------------------------------------
   const handleSendOtp = async () => {
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setFieldErrors((prev) => ({ ...prev, email: 'Enter a valid email address first.' }));
+      const msg = 'Enter a valid email address first.';
+      setFieldErrors((prev) => ({ ...prev, email: msg, otp: msg }));
+      showGlobalToast(msg, 'error');
       return;
     }
-    if (!fullName.trim() || fullName.trim().length < 2) {
-      setFieldErrors((prev) => ({ ...prev, fullName: 'Please enter your full name first.' }));
-      return;
-    }
-    setOtpLoading(true);
-    setFieldErrors((prev) => ({ ...prev, email: '', fullName: '' }));
+    setOtpSending(true);
+    setFieldErrors((prev) => ({ ...prev, email: '', otp: '' }));
     setErrorMsg('');
 
     try {
-      await authApi.sendOtp(email.trim(), fullName.trim(), 'patient');
+      await authApi.sendOtp(email.trim(), fullName.trim() || undefined, 'patient');
       setIsOtpSent(true);
+      setOtpCode('');
       setOtpCountdown(60);
+      setOtpExpirySeconds(300);
       if (onToast) onToast(`Verification code sent to ${email}. Please check your inbox or spam folder.`);
     } catch (err: any) {
-      setErrorMsg(err.message || 'Unable to send verification code. Please try again.');
+      const msg = err.message || 'Unable to send verification code. Please try again.';
+      setFieldErrors((prev) => ({ ...prev, otp: msg }));
+      setErrorMsg(msg);
+      showGlobalToast(msg, 'error');
     } finally {
-      setOtpLoading(false);
+      setOtpSending(false);
     }
   };
 
   const handleVerifyOtp = async () => {
+    if (!isOtpSent) {
+      setFieldErrors((prev) => ({ ...prev, otp: 'Please send a verification code first.' }));
+      return;
+    }
+    if (otpExpirySeconds === 0) {
+      setFieldErrors((prev) => ({ ...prev, otp: 'Verification code has expired. Please resend a new code.' }));
+      return;
+    }
     if (!otpCode || otpCode.trim().length !== 6) {
       setFieldErrors((prev) => ({ ...prev, otp: 'Please enter the 6-digit verification code.' }));
       return;
     }
-    setOtpLoading(true);
+    setOtpVerifying(true);
     setFieldErrors((prev) => ({ ...prev, otp: '' }));
     setErrorMsg('');
 
     try {
       await authApi.verifyOtp(email.trim(), otpCode.trim());
       setIsEmailVerified(true);
+      setOtpCountdown(0);
+      setOtpExpirySeconds(0);
       if (onToast) onToast('✓ Email verified successfully!');
     } catch (err: any) {
-      setFieldErrors((prev) => ({ ...prev, otp: err.message || 'Invalid or expired code.' }));
+      const msg = err.message || 'Invalid or expired code.';
+      setFieldErrors((prev) => ({ ...prev, otp: msg }));
+      showGlobalToast(msg, 'error');
     } finally {
-      setOtpLoading(false);
+      setOtpVerifying(false);
     }
   };
 
@@ -776,7 +814,11 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
                     onChange={(e) => {
                       setEmail(e.target.value);
                       setIsEmailVerified(false);
-                      setFieldErrors((prev) => ({ ...prev, email: '' }));
+                      setIsOtpSent(false);
+                      setOtpCountdown(0);
+                      setOtpExpirySeconds(0);
+                      setOtpCode('');
+                      setFieldErrors((prev) => ({ ...prev, email: '', otp: '' }));
                     }}
                     className={`${inputClass} pl-10 ${fieldErrors.email ? 'border-rose-500 ring-1 ring-rose-500/30' : ''}`}
                   />
@@ -789,7 +831,7 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
               {/* EMAIL VERIFICATION SECTION (FEATURE FLAG SUPPORT) */}
               {AUTH_CONFIG.EMAIL_VERIFICATION_ENABLED ? (
                 <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-black text-slate-800 dark:text-white flex items-center gap-1.5">
                       <ShieldCheck className="w-4 h-4 text-[#00a896]" />
                       <span>Email Verification (OTP)</span>
@@ -798,9 +840,22 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
                       <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-500/15 text-emerald-600 border border-emerald-500/30">
                         ✓ Verified
                       </span>
+                    ) : isOtpSent ? (
+                      otpExpirySeconds > 0 ? (
+                        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${otpExpirySeconds <= 60 ? 'bg-rose-500/15 text-rose-600 border-rose-500/30 animate-pulse' : 'bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30'}`}>
+                          <Clock className="w-3 h-3" />
+                          <span>Expires in {formatOtpTimer(otpExpirySeconds)}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/15 text-rose-600 border border-rose-500/30">
+                          <Clock className="w-3 h-3" />
+                          <span>Expired • Resend</span>
+                        </span>
+                      )
                     ) : (
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                        Pending Code
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                        <Clock className="w-3 h-3" />
+                        <span>Valid for 5 mins</span>
                       </span>
                     )}
                   </div>
@@ -820,28 +875,28 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
                         <button
                           type="button"
                           onClick={handleSendOtp}
-                          disabled={otpLoading}
+                          disabled={otpSending}
                           className="py-2.5 px-4 rounded-xl bg-[#00a896] hover:bg-[#00897b] text-white text-xs font-extrabold transition-all shadow-sm cursor-pointer disabled:opacity-50"
                         >
-                          {otpLoading ? 'Sending...' : 'Send Verification Code'}
+                          {otpSending ? 'Sending...' : 'Send Verification Code'}
                         </button>
                       ) : (
                         <div className="flex gap-2">
                           <button
                             type="button"
                             onClick={handleVerifyOtp}
-                            disabled={otpLoading || otpCode.length !== 6}
+                            disabled={otpVerifying || otpSending || otpCode.length !== 6 || otpExpirySeconds === 0}
                             className="py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-all shadow-sm cursor-pointer disabled:opacity-50"
                           >
-                            {otpLoading ? 'Verifying...' : 'Verify OTP'}
+                            {otpVerifying ? 'Verifying...' : 'Verify OTP'}
                           </button>
                           <button
                             type="button"
                             onClick={handleSendOtp}
-                            disabled={otpCountdown > 0 || otpLoading}
+                            disabled={otpCountdown > 0 || otpSending || otpVerifying}
                             className="py-2.5 px-3 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold transition-all disabled:opacity-50 cursor-pointer"
                           >
-                            {otpCountdown > 0 ? `Resend in ${otpCountdown}s` : 'Resend'}
+                            {otpSending ? 'Sending...' : otpCountdown > 0 ? `Resend in ${otpCountdown}s` : 'Resend'}
                           </button>
                         </div>
                       )}
@@ -1188,7 +1243,33 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
                 className="mt-1 w-4 h-4 rounded text-[#00a896] border-slate-300 focus:ring-[#00a896] cursor-pointer"
               />
               <label htmlFor="terms" className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed cursor-pointer select-none">
-                I agree to the <strong className="text-slate-900 dark:text-white">ABDM Terms of Service</strong> and consent to the digital processing of my health vitals under encrypted patient privacy standards.
+                I agree to MediCare’s{' '}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setLegalModalTab('terms');
+                    setIsLegalModalOpen(true);
+                  }}
+                  className="text-[#00a896] font-bold hover:underline cursor-pointer"
+                >
+                  Terms of Service
+                </button>{' '}
+                &amp;{' '}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setLegalModalTab('abdm');
+                    setIsLegalModalOpen(true);
+                  }}
+                  className="text-[#00a896] font-bold hover:underline cursor-pointer"
+                >
+                  ABDM Healthcare Protocol
+                </button>{' '}
+                and consent to encrypted digital health processing.
               </label>
             </div>
 
@@ -1224,6 +1305,14 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
           </form>
         )}
       </div>
+
+      <TermsProtocolModal
+        isOpen={isLegalModalOpen}
+        portal="patient"
+        initialTab={legalModalTab}
+        onClose={() => setIsLegalModalOpen(false)}
+        onAccept={() => setAgreedTerms(true)}
+      />
     </div>
   );
 };

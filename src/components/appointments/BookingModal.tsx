@@ -53,10 +53,37 @@ const generateAvailableDates = () => {
   return dates;
 };
 
+function matchesSpecialityFilter(doctorSpeciality: string, filterSpec: string): boolean {
+  if (!filterSpec || filterSpec === 'All') return true;
+  const doc = (doctorSpeciality || '').toLowerCase().trim();
+  const fil = filterSpec.toLowerCase().trim();
+  if (!doc) return false;
+  if (doc === fil || doc.includes(fil) || fil.includes(doc)) return true;
+
+  // Map common noun/practitioner forms (e.g., Neurology <-> Neurologist, Cardiology <-> Cardiologist)
+  const rootPairs: Array<[string, string[]]> = [
+    ['neuro', ['neuro']],
+    ['cardio', ['cardio']],
+    ['derma', ['derma', 'skin']],
+    ['pedia', ['pedia', 'paedia']],
+    ['ortho', ['ortho']],
+    ['gyna', ['gyna', 'gyne']],
+    ['dent', ['dent']],
+    ['general', ['general', 'family', 'internal']],
+  ];
+  for (const [stem, aliases] of rootPairs) {
+    if (fil.includes(stem) && aliases.some((a) => doc.includes(a))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface BookingModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onConfirmBooking: (newAppointment: Partial<Appointment>) => void;
+  onConfirmBooking: (newAppointment: Partial<Appointment>) => Promise<boolean | void> | boolean | void;
+  onStartVideoCall?: (doctorId: string, reason?: string) => void;
   initialDoctor?: Doctor | null;
 }
 
@@ -64,6 +91,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   isOpen,
   onClose,
   onConfirmBooking,
+  onStartVideoCall,
   initialDoctor,
 }) => {
   // STEPS: 1 = Speciality, 2 = Doctor, 3 = Date, 4 = Time, 5 = Mode, 6 = Summary, 7 = Success
@@ -80,6 +108,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   const [consultationType, setConsultationType] = useState<'Video' | 'In-Person'>('Video');
   const [reason, setReason] = useState<string>('');
   const [bookedSlots, setBookedSlots] = useState<string[]>([]);
+  const [dynamicSlots, setDynamicSlots] = useState<Array<{ time: string; available: boolean }>>([]);
 
   // DOCTOR SEARCH & FILTER
   const [doctorSearch, setDoctorSearch] = useState('');
@@ -94,6 +123,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   });
 
   const [isConfirming, setIsConfirming] = useState(false);
+  const [bookingError, setBookingError] = useState<string | null>(null);
   const [createdAptId, setCreatedAptId] = useState<string>('');
   const [dbDoctors, setDbDoctors] = useState<Doctor[]>([]);
 
@@ -101,6 +131,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     if (!isOpen) return;
     setStep(initialDoctor ? 3 : 1);
     setSelectedDoctor(initialDoctor || null);
+    setBookingError(null);
     setSelectedSpeciality(initialDoctor ? initialDoctor.speciality : 'All');
     setDoctorFilters((prev) => ({
       ...prev,
@@ -128,8 +159,9 @@ export const BookingModal: React.FC<BookingModalProps> = ({
             about: d.about || 'Verified specialist.',
           }));
           setDbDoctors(mapped);
-          if (!initialDoctor && mapped.length > 0) {
-            setSelectedDoctor((prev) => prev || mapped[0]);
+          if (initialDoctor) {
+            const matched = mapped.find((d) => d.id === initialDoctor.id);
+            if (matched) setSelectedDoctor(matched);
           }
         }
       })
@@ -142,24 +174,49 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       return;
     }
     const parsedDate = new Date(selectedDate);
-    const isoDate = !isNaN(parsedDate.getTime()) ? parsedDate.toISOString().split('T')[0] : new Date().toISOString().split('T')[0];
+    const isoDate = !isNaN(parsedDate.getTime())
+      ? `${parsedDate.getFullYear()}-${String(parsedDate.getMonth() + 1).padStart(2, '0')}-${String(parsedDate.getDate()).padStart(2, '0')}`
+      : new Date().toISOString().split('T')[0];
     appointmentApi
       .getDoctorSlots(selectedDoctor.id, isoDate)
       .then((res) => {
-        const booked = res?.data?.bookedSlots || res?.data?.unavailableSlots || [];
-        setBookedSlots(Array.isArray(booked) ? booked : []);
+        const serverSlots: Array<{ time: string; available: boolean }> = Array.isArray(res?.data?.slots)
+          ? res.data.slots
+          : [];
+        const bookedFromSlots = serverSlots
+          .filter((s) => s && s.available === false && s.time)
+          .map((s) => s.time);
+        const bookedRaw = res?.data?.bookedSlots || res?.data?.unavailableSlots || [];
+        const normalizedBooked = Array.from(new Set([...(Array.isArray(bookedRaw) ? bookedRaw : []), ...bookedFromSlots]));
+        setBookedSlots(normalizedBooked);
+        setDynamicSlots(serverSlots);
+
+        const candidateTimes =
+          serverSlots.length > 0
+            ? serverSlots.filter((s) => s.available && !normalizedBooked.includes(s.time)).map((s) => s.time)
+            : ['09:00 AM', '09:30 AM', '10:00 AM', '10:30 AM', '12:00 PM', '12:30 PM', '01:00 PM', '01:30 PM'].filter(
+                (t) => !normalizedBooked.includes(t)
+              );
+
+        setSelectedTime((prev) => {
+          if (candidateTimes.includes(prev)) return prev;
+          return candidateTimes[0] || prev;
+        });
       })
-      .catch(() => setBookedSlots([]));
+      .catch(() => {
+        setBookedSlots([]);
+        setDynamicSlots([]);
+      });
   }, [isOpen, selectedDoctor?.id, selectedDate]);
 
   if (!isOpen) return null;
 
   // FILTER DOCTORS LOGIC (Real MySQL Doctors)
   const filteredDoctors = dbDoctors.filter((doc) => {
-    if (selectedSpeciality && selectedSpeciality !== 'All' && !doc.speciality.toLowerCase().includes(selectedSpeciality.toLowerCase())) {
+    if (!matchesSpecialityFilter(doc.speciality, selectedSpeciality)) {
       return false;
     }
-    if (doctorFilters.speciality !== 'All' && doc.speciality !== doctorFilters.speciality) {
+    if (!matchesSpecialityFilter(doc.speciality, doctorFilters.speciality)) {
       return false;
     }
     if (doctorFilters.gender !== 'All' && doc.gender !== doctorFilters.gender) {
@@ -180,15 +237,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     return true;
   });
 
-  const handleFinalConfirm = () => {
-    if (!selectedDoctor) return;
+  const handleFinalConfirm = async () => {
+    if (!selectedDoctor || isConfirming) return;
+    setBookingError(null);
     setIsConfirming(true);
 
     const generatedId = `APT-2026-${Math.floor(10000 + Math.random() * 90000)}`;
     setCreatedAptId(generatedId);
 
-    setTimeout(() => {
-      onConfirmBooking({
+    try {
+      const result = await onConfirmBooking({
         id: generatedId,
         doctorId: selectedDoctor.id,
         doctorName: selectedDoctor.name,
@@ -202,9 +260,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
         fee: selectedDoctor.fee,
         reason: reason.trim() || 'General Consultation Checkup',
       });
+      if (result === false) {
+        setBookingError('Could not confirm this appointment slot. Please pick another time slot or retry.');
+        return;
+      }
+      setStep(7); // Show success step only after backend confirmation
+    } catch (err: any) {
+      setBookingError(err?.message || 'Booking failed. Please try again.');
+    } finally {
       setIsConfirming(false);
-      setStep(7); // Show success step
-    }, 900);
+    }
   };
 
   const renderSpecialityIcon = (iconName: string) => {
@@ -269,10 +334,30 @@ export const BookingModal: React.FC<BookingModalProps> = ({
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-h-[50vh] overflow-y-auto pr-1">
+              <div
+                onClick={() => {
+                  setSelectedSpeciality('All');
+                  setDoctorFilters((f) => ({ ...f, speciality: 'All' }));
+                  setSelectedDoctor(null);
+                }}
+                className={`p-4 rounded-2xl border transition-all cursor-pointer space-y-2.5 ${selectedSpeciality === 'All'
+                  ? 'bg-teal-500/10 border-teal-500 text-teal-900 dark:text-white shadow-xs'
+                  : 'bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-700/60 text-slate-700 dark:text-slate-300'
+                  }`}
+              >
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${selectedSpeciality === 'All' ? 'bg-[#00a896] text-white' : 'bg-white dark:bg-slate-700 text-[#00a896] border border-slate-200 dark:border-slate-600'
+                  }`}>
+                  <Stethoscope className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-extrabold text-slate-900 dark:text-white">All Specialities</h4>
+                  <p className="text-[10px] text-teal-600 dark:text-teal-400 font-semibold mt-0.5">{dbDoctors.length} Doctor{dbDoctors.length === 1 ? '' : 's'}</p>
+                </div>
+              </div>
               {MOCK_SPECIALITIES.map((spec) => {
                 const isSelected = selectedSpeciality === spec.name;
                 const realCount = dbDoctors.filter((d) =>
-                  d.speciality.toLowerCase().includes(spec.name.toLowerCase())
+                  matchesSpecialityFilter(d.speciality, spec.name)
                 ).length;
                 return (
                   <div
@@ -280,6 +365,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                     onClick={() => {
                       setSelectedSpeciality(spec.name);
                       setDoctorFilters((f) => ({ ...f, speciality: spec.name }));
+                      setSelectedDoctor((prev) => (prev && matchesSpecialityFilter(prev.speciality, spec.name) ? prev : null));
                     }}
                     className={`p-4 rounded-2xl border transition-all cursor-pointer space-y-2.5 ${isSelected
                       ? 'bg-teal-500/10 border-teal-500 text-teal-900 dark:text-white shadow-xs'
@@ -498,9 +584,13 @@ export const BookingModal: React.FC<BookingModalProps> = ({
             <div className="space-y-1.5">
               <span className="text-[10px] font-bold uppercase text-slate-500 tracking-wider">Morning Slots</span>
               <div className="grid grid-cols-4 gap-2">
-                {['09:00 AM', '09:30 AM', '10:00 AM', '10:30 AM'].map((slot) => {
+                {(dynamicSlots.length > 0
+                  ? dynamicSlots.filter((s) => s.time.toUpperCase().includes('AM')).map((s) => s.time)
+                  : ['09:00 AM', '09:30 AM', '10:00 AM', '10:30 AM']
+                ).map((slot) => {
                   const isSel = selectedTime === slot;
-                  const isBooked = bookedSlots.includes(slot);
+                  const slotMeta = dynamicSlots.find((s) => s.time === slot);
+                  const isBooked = bookedSlots.includes(slot) || (slotMeta ? !slotMeta.available : false);
                   return (
                     <button
                       key={slot}
@@ -525,9 +615,13 @@ export const BookingModal: React.FC<BookingModalProps> = ({
             <div className="space-y-1.5">
               <span className="text-[10px] font-bold uppercase text-slate-500 tracking-wider">Afternoon Slots</span>
               <div className="grid grid-cols-4 gap-2">
-                {['12:00 PM', '12:30 PM', '01:00 PM', '01:30 PM'].map((slot) => {
+                {(dynamicSlots.length > 0
+                  ? dynamicSlots.filter((s) => s.time.toUpperCase().includes('PM')).map((s) => s.time)
+                  : ['12:00 PM', '12:30 PM', '01:00 PM', '01:30 PM']
+                ).map((slot) => {
                   const isSel = selectedTime === slot;
-                  const isBooked = bookedSlots.includes(slot);
+                  const slotMeta = dynamicSlots.find((s) => s.time === slot);
+                  const isBooked = bookedSlots.includes(slot) || (slotMeta ? !slotMeta.available : false);
                   return (
                     <button
                       key={slot}
@@ -665,6 +759,12 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               />
             </div>
 
+            {bookingError && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-bold">
+                {bookingError}
+              </div>
+            )}
+
             <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-between">
               <button
                 onClick={() => setStep(5)}
@@ -710,10 +810,22 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               </p>
             </div>
 
-            <div className="pt-2">
+            <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2.5">
+              {consultationType === 'Video' && selectedDoctor && onStartVideoCall && (
+                <button
+                  onClick={() => {
+                    onClose();
+                    onStartVideoCall(selectedDoctor.id, reason.trim() || 'Video Consultation');
+                  }}
+                  className="w-full sm:w-auto py-2.5 px-6 rounded-xl font-extrabold text-xs text-white bg-gradient-to-r from-[#00a896] to-teal-600 hover:from-teal-600 hover:to-teal-700 transition-all shadow-md cursor-pointer flex items-center justify-center gap-1.5"
+                >
+                  <Video className="w-4 h-4" />
+                  <span>Start Live Video Room</span>
+                </button>
+              )}
               <button
                 onClick={onClose}
-                className="w-full sm:w-auto py-2.5 px-6 rounded-xl font-extrabold text-xs text-white bg-[#00a896] hover:bg-[#00897b] transition-all shadow-md cursor-pointer"
+                className="w-full sm:w-auto py-2.5 px-6 rounded-xl font-extrabold text-xs text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-all border border-slate-200 dark:border-slate-700 cursor-pointer"
               >
                 Back to Appointments
               </button>

@@ -245,7 +245,10 @@ export async function apiRequest<T = any>(
         : response.status === 502 || response.status === 504
         ? (data?.message || 'Backend service is currently unreachable (Port 5000). Please start the backend server.')
         : (data?.message || `Request failed (Status ${response.status})`);
-    throw new Error(errorMsg);
+    const err = new Error(errorMsg) as Error & { status?: number; data?: any };
+    err.status = response.status;
+    err.data = data;
+    throw err;
   }
 
   if (!data) {

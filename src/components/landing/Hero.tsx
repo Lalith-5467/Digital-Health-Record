@@ -153,7 +153,7 @@ export const Hero: React.FC<HeroProps> = ({ onStartJourney, onSeeHowItWorks }) =
   const IconComponent = activeCard.icon;
 
   return (
-    <section id="home" className="relative w-full min-h-[560px] sm:min-h-[640px] lg:min-h-[calc(100vh-5rem)] py-8 sm:py-12 lg:py-16 flex items-center overflow-hidden bg-slate-900">
+    <section id="home" className="relative w-full min-h-[calc(100vh-3.25rem)] py-8 sm:py-12 lg:py-16 flex items-center overflow-hidden bg-slate-900">
 
       {/* 1. RESPONSIVE BACKGROUND MEDIA LAYER (MOBILE, TABLET, LAPTOP) */}
       <div className="absolute inset-0 w-full h-full overflow-hidden pointer-events-none z-0">

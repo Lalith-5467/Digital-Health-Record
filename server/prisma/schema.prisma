@@ -2221,3 +2221,25 @@ model HealthVideoComment {
   @@index([videoId])
   @@map("health_video_comments")
 }
+
+model LegalDocument {
+  id            String   @id @default(cuid())
+  portal        String   @default("general")
+  slug          String
+  title         String
+  subtitle      String?
+  badgeText     String?
+  version       String   @default("2026.1")
+  effectiveDate String   @default("January 1, 2026")
+  summaryBanner String   @db.Text
+  sectionsJson  String   @db.LongText
+  displayOrder  Int      @default(0)
+  isActive      Boolean  @default(true)
+  updatedBy     String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([portal, slug])
+  @@index([portal])
+  @@map("legal_documents")
+}

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Calendar, 
@@ -14,17 +14,20 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../../../services/apiClient';
 import { appointmentApi } from '../../../services/dhrApis';
+import { socketService } from '../../../services/socketService';
 import { useLanguage } from '../../../context/LanguageContext';
 import { getLocalizedName } from '../../../utils/caregiverDataTranslator';
 
 interface DoctorAppointmentsScheduleViewProps {
   onStartConsultation: (patientId: string) => void;
+  onStartVideoConsultation?: (patientId: string) => void;
   onViewProfile?: (patientId: string, tab?: string, name?: string) => void;
   onViewConsultation?: (patientId: string) => void;
 }
 
 export const DoctorAppointmentsScheduleView: React.FC<DoctorAppointmentsScheduleViewProps> = ({
   onStartConsultation,
+  onStartVideoConsultation,
   onViewProfile,
   onViewConsultation,
 }) => {
@@ -52,72 +55,83 @@ export const DoctorAppointmentsScheduleView: React.FC<DoctorAppointmentsSchedule
     return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
   };
 
-  useEffect(() => {
-    const loadAll = async () => {
-      setLoading(true);
-      try {
-        const [scheduleRes, apptsRes] = await Promise.all([
-          apiClient.get('/appointments/schedule').catch(() => null),
-          appointmentApi.getAppointments().catch(() => null),
-        ]);
+  const loadAll = useCallback(async () => {
+    try {
+      const [scheduleRes, apptsRes] = await Promise.all([
+        apiClient.get('/appointments/schedule').catch(() => null),
+        appointmentApi.getAppointments().catch(() => null),
+      ]);
 
-        if (scheduleRes?.success && Array.isArray(scheduleRes.data) && scheduleRes.data.length > 0) {
-          setSlots(scheduleRes.data);
-        } else {
-          setSlots([]);
-        }
-
-        if (apptsRes && Array.isArray(apptsRes.data)) {
-          const mapped = apptsRes.data.map((apt: any) => {
-            const p = apt.patient || {};
-            const u = p.user || {};
-            const doc = apt.doctor || {};
-            const rawStatus = String(apt.status || 'CONFIRMED').toUpperCase();
-            const status =
-              rawStatus === 'COMPLETED'
-                ? 'Completed'
-                : rawStatus === 'CANCELLED'
-                ? 'Cancelled'
-                : rawStatus === 'NO_SHOW'
-                ? 'No-show'
-                : rawStatus === 'IN_PROGRESS'
-                ? 'In Consultation'
-                : 'Scheduled';
-            return {
-              id: apt.id,
-              recordId: p.id || apt.patientId,
-              patientId: p.id ? p.id.slice(-6).toUpperCase() : String(apt.patientId || '').slice(-6).toUpperCase(),
-              patientName: p.fullName || u.email?.split('@')[0] || 'Patient',
-              age: p.dateOfBirth
-                ? Math.max(0, new Date().getFullYear() - new Date(p.dateOfBirth).getFullYear())
-                : 'N/A',
-              gender: p.gender || 'Not Specified',
-              time: apt.slotTime || '10:00 AM',
-              date: formatDateBucket(apt.appointmentDate),
-              type: apt.type === 'VIDEO' ? 'Tele-Consultation' : 'OPD In-Clinic',
-              status,
-              reason: apt.reason || 'Routine Consultation',
-              cancelReason: apt.cancellationReason || undefined,
-              completedAt: status === 'Completed' && apt.updatedAt ? new Date(apt.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : undefined,
-              isTele: apt.type === 'VIDEO',
-              department: doc.speciality || 'General Medicine',
-              meetingLink: apt.meetingLink,
-            };
-          });
-          setLiveAppointments(mapped);
-        } else {
-          setLiveAppointments([]);
-        }
-      } catch (err: any) {
-        console.error('Failed to load appointments from MySQL:', err?.message);
+      if (scheduleRes?.success && Array.isArray(scheduleRes.data) && scheduleRes.data.length > 0) {
+        setSlots(scheduleRes.data);
+      } else {
         setSlots([]);
-        setLiveAppointments([]);
-      } finally {
-        setLoading(false);
       }
-    };
-    loadAll();
+
+      if (apptsRes && Array.isArray(apptsRes.data)) {
+        const mapped = apptsRes.data.map((apt: any) => {
+          const p = apt.patient || {};
+          const u = p.user || {};
+          const doc = apt.doctor || {};
+          const rawStatus = String(apt.status || 'CONFIRMED').toUpperCase();
+          const status =
+            rawStatus === 'COMPLETED'
+              ? 'Completed'
+              : rawStatus === 'CANCELLED'
+              ? 'Cancelled'
+              : rawStatus === 'NO_SHOW'
+              ? 'No-show'
+              : rawStatus === 'IN_PROGRESS'
+              ? 'In Consultation'
+              : 'Scheduled';
+          return {
+            id: apt.id,
+            recordId: p.id || apt.patientId,
+            patientId: p.id ? p.id.slice(-6).toUpperCase() : String(apt.patientId || '').slice(-6).toUpperCase(),
+            patientName: p.fullName || u.email?.split('@')[0] || 'Patient',
+            age: p.dateOfBirth
+              ? Math.max(0, new Date().getFullYear() - new Date(p.dateOfBirth).getFullYear())
+              : 'N/A',
+            gender: p.gender || 'Not Specified',
+            time: apt.slotTime || '10:00 AM',
+            date: formatDateBucket(apt.appointmentDate),
+            type: apt.type === 'VIDEO' ? 'Tele-Consultation' : 'OPD In-Clinic',
+            status,
+            reason: apt.reason || 'Routine Consultation',
+            cancelReason: apt.cancellationReason || undefined,
+            completedAt: status === 'Completed' && apt.updatedAt ? new Date(apt.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : undefined,
+            isTele: apt.type === 'VIDEO',
+            department: doc.speciality || 'General Medicine',
+            meetingLink: apt.meetingLink,
+          };
+        });
+        setLiveAppointments(mapped);
+      } else {
+        setLiveAppointments([]);
+      }
+    } catch (err: any) {
+      console.error('Failed to load appointments from MySQL:', err?.message);
+      setSlots([]);
+      setLiveAppointments([]);
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    setLoading(true);
+    loadAll();
+
+    const unsubAppts = socketService.subscribeToAppointmentEvents(() => loadAll());
+    const unsubNotifs = socketService.subscribeToNotifications(() => loadAll());
+    const unsubCalls = socketService.subscribeToVideoCallEvents(() => loadAll());
+
+    return () => {
+      unsubAppts();
+      unsubNotifs();
+      unsubCalls();
+    };
+  }, [loadAll]);
 
   const statuses = ['All', 'Scheduled', 'In Consultation', 'Completed', 'Delayed', 'No-show', 'Cancelled'];
 
@@ -405,7 +419,13 @@ export const DoctorAppointmentsScheduleView: React.FC<DoctorAppointmentsSchedule
 
                     {apt.status !== 'Cancelled' && apt.status !== 'Completed' && (
                       <button
-                        onClick={() => onStartConsultation(apt.recordId)}
+                        onClick={() => {
+                          if (apt.isTele && onStartVideoConsultation) {
+                            onStartVideoConsultation(apt.recordId);
+                          } else {
+                            onStartConsultation(apt.recordId);
+                          }
+                        }}
                         disabled={apt.status === 'No-show'}
                         className={`w-full px-4 py-2.5 rounded-xl font-black text-xs transition-all flex justify-center items-center gap-2 shadow-sm ${
                           apt.status === 'No-show'

@@ -270,7 +270,7 @@ export class EmailService {
       '',
       otpCode,
       '',
-      'This code expires in 10 minutes.',
+      'This code expires in 5 minutes.',
       '',
       'Tip: If you do not see this email in your primary inbox, please check your Spam or Junk folder.',
       '',
@@ -348,7 +348,7 @@ export class EmailService {
                     ⏱️
                   </td>
                   <td style="font-size: 13px; line-height: 18px; color: #64748b;">
-                    This code is strictly confidential and expires in <strong style="color: #0f172a;">10 minutes</strong>.
+                    This code is strictly confidential and expires in <strong style="color: #0f172a;">5 minutes</strong>.
                   </td>
                 </tr>
               </table>

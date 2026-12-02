@@ -60,6 +60,8 @@ class SocketService {
   private notificationListeners: Set<(payload: any) => void> = new Set();
   private insuranceClaimListeners: Set<(payload: any) => void> = new Set();
   private videoCallListeners: Set<(payload: VideoConsultationCallPayload) => void> = new Set();
+  private consultationChatListeners: Set<(data: { consultationId: string; message: any }) => void> = new Set();
+  private appointmentListeners: Set<(payload: any) => void> = new Set();
   private connectionListeners: Set<(connected: boolean) => void> = new Set();
 
   /**
@@ -183,6 +185,28 @@ class SocketService {
             console.error(`Error handling socket video call event (${evtName}):`, err);
           }
         });
+      });
+    });
+
+    // Listen for real-time video consultation chat events across reconnects
+    this.socket.on('call:chat-message', (payload: { consultationId: string; message: any }) => {
+      this.consultationChatListeners.forEach((callback) => {
+        try {
+          callback(payload);
+        } catch (err) {
+          console.error('Error handling socket consultation chat message:', err);
+        }
+      });
+    });
+
+    // Listen for real-time appointment create/update/cancel events
+    this.socket.on('appointment:updated', (payload: any) => {
+      this.appointmentListeners.forEach((callback) => {
+        try {
+          callback(payload);
+        } catch (err) {
+          console.error('Error handling socket appointment event:', err);
+        }
       });
     });
 
@@ -327,13 +351,20 @@ class SocketService {
     }
   }
 
+  public subscribeToAppointmentEvents(callback: (payload: any) => void): () => void {
+    this.appointmentListeners.add(callback);
+    return () => {
+      this.appointmentListeners.delete(callback);
+    };
+  }
+
   /**
-   * Listen for real-time consultation chat messages
+   * Listen for real-time consultation chat messages (registered via persistent Set across reconnects)
    */
   public onConsultationChatMessage(callback: (data: { consultationId: string; message: any }) => void): () => void {
-    this.socket?.on('call:chat-message', callback);
+    this.consultationChatListeners.add(callback);
     return () => {
-      this.socket?.off('call:chat-message', callback);
+      this.consultationChatListeners.delete(callback);
     };
   }
 

@@ -75,7 +75,12 @@ export class HealthShareService {
   static async generateQRToken(
     userId: string,
     durationMinutes = 30,
-    _patientHint?: { patientId?: string; patientName?: string; abhaId?: string }
+    options?: {
+      patientId?: string;
+      patientName?: string;
+      abhaId?: string;
+      regenerate?: boolean;
+    }
   ) {
     if (!userId) {
       throw new AppError('Authentication required to generate QR token', 401);
@@ -90,7 +95,28 @@ export class HealthShareService {
       throw new AppError('Patient profile not found for authenticated user', 404);
     }
 
-    // Invalidate existing active tokens for this patient to ensure 1 fresh token
+    // Reuse an existing non-revoked token that still has >5 minutes left unless explicit regeneration is requested
+    if (!options?.regenerate) {
+      const minValidUntil = new Date(Date.now() + 5 * 60 * 1000);
+      const existingActive = await prisma.healthShareToken.findFirst({
+        where: {
+          patientId: patient.id,
+          isRevoked: false,
+          expiresAt: { gt: minValidUntil },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (existingActive) {
+        return {
+          token: existingActive.token,
+          expiresAt: existingActive.expiresAt,
+          durationMinutes: existingActive.durationMinutes,
+        };
+      }
+    }
+
+    // Invalidate existing active tokens for this patient before issuing a fresh token
     await prisma.healthShareToken.updateMany({
       where: {
         patientId: patient.id,

@@ -99,7 +99,13 @@ export const DoctorDashboardPage: React.FC<DoctorDashboardPageProps> = ({ onLogo
     loadUnreadCount();
     const handleUpdate = () => loadUnreadCount();
     window.addEventListener('notifications_updated', handleUpdate);
-    return () => window.removeEventListener('notifications_updated', handleUpdate);
+    const unsubNotif = socketService.subscribeToNotifications(() => loadUnreadCount());
+    const unsubAppt = socketService.subscribeToAppointmentEvents(() => loadUnreadCount());
+    return () => {
+      window.removeEventListener('notifications_updated', handleUpdate);
+      unsubNotif();
+      unsubAppt();
+    };
   }, []);
 
   const rawDoctorName = doctorProfile?.fullName || user?.name || 'Sarah Jenkins';
@@ -131,6 +137,11 @@ export const DoctorDashboardPage: React.FC<DoctorDashboardPageProps> = ({ onLogo
     setActiveNav('consultation-workspace');
   };
 
+  const handleStartVideoConsultation = (patientId: string) => {
+    setScannedPatientId(patientId);
+    setActiveNav('video-consultation');
+  };
+
   const handleViewConsultation = (patientId: string) => {
     setScannedPatientId(patientId);
     setActiveNav('consultation-details');
@@ -145,7 +156,8 @@ export const DoctorDashboardPage: React.FC<DoctorDashboardPageProps> = ({ onLogo
       case 'queue':
         return (
           <DoctorAppointmentsScheduleView 
-            onStartConsultation={handleStartConsultation} 
+            onStartConsultation={handleStartConsultation}
+            onStartVideoConsultation={handleStartVideoConsultation}
             onViewProfile={handleViewProfile}
             onViewConsultation={handleViewConsultation}
           />

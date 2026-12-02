@@ -645,10 +645,25 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
   }, [stage, submittedRequestId, validationData]);
 
   const handleValidateToken = async (tokenString: string) => {
+    const cleanedToken = cleanAndExtractToken(tokenString);
+    if (!cleanedToken) {
+      setErrorMessage('Please scan or enter a valid MED-QR reference token.');
+      isProcessingRef.current = false;
+      return;
+    }
+
+    if (cleanedToken.toLowerCase().includes('@abdm')) {
+      setErrorMessage(
+        'Static ABHA IDs cannot be scanned directly. Ask the patient to open "My Health QR → View QR Card" and scan or enter their temporary MED-QR token.'
+      );
+      isProcessingRef.current = false;
+      return;
+    }
+
     setIsScanning(true);
     setErrorMessage(null);
     try {
-      const data = await healthShareApi.validateQRToken(tokenString.trim());
+      const data = await healthShareApi.validateQRToken(cleanedToken);
       setValidationData(data);
       if (data.availablePurposes?.length) {
         setSelectedPurpose(data.availablePurposes[0]);
@@ -670,19 +685,10 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
   };
 
   const handleDemoScan = async () => {
-    setIsScanning(true);
-    setErrorMessage(null);
-    try {
-      // Generate active QR token for primary testing patient Helen Persia
-      const genRes = await healthShareApi.generateQRToken(30, {
-        patientName: 'Helen Persia',
-      });
-      await handleValidateToken(genRes.token);
-    } catch (e: any) {
-      setErrorMessage(e.message || 'Could not validate test patient QR token');
-      setIsScanning(false);
-      isProcessingRef.current = false;
-    }
+    setErrorMessage(
+      'Clinician accounts cannot self-generate patient tokens. Please scan, upload, or enter an active MED-QR token generated from a patient session.'
+    );
+    isProcessingRef.current = false;
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -692,28 +698,69 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
     setIsScanning(true);
     setErrorMessage(null);
 
+    const decodeCanvasWithJsQR = (
+      source: HTMLImageElement,
+      targetWidth: number,
+      targetHeight: number
+    ): string | null => {
+      const canvas = document.createElement('canvas');
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+
+      // Paint opaque white background so transparent PNGs/SVGs preserve QR contrast
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetWidth, targetHeight);
+      ctx.drawImage(source, 0, 0, targetWidth, targetHeight);
+
+      const imageData = ctx.getImageData(0, 0, targetWidth, targetHeight);
+      const qr = jsQR(imageData.data, imageData.width, imageData.height, {
+        inversionAttempts: 'attemptBoth',
+      });
+      return qr?.data?.trim() ? qr.data : null;
+    };
+
     const reader = new FileReader();
     reader.onload = (event) => {
       const img = new Image();
-      img.onload = () => {
+      img.onload = async () => {
         try {
-          const canvas = document.createElement('canvas');
-          canvas.width = img.width;
-          canvas.height = img.height;
-          const ctx = canvas.getContext('2d', { willReadFrequently: true });
-          if (!ctx) {
-            setIsScanning(false);
-            setErrorMessage('Could not process the uploaded image.');
-            return;
-          }
-          ctx.drawImage(img, 0, 0);
-          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const qr = jsQR(imageData.data, imageData.width, imageData.height, {
-            inversionAttempts: 'attemptBoth',
-          });
+          let decodedRaw: string | null = null;
 
-          if (qr && qr.data && qr.data.trim()) {
-            const token = cleanAndExtractToken(qr.data);
+          // Pass 1: native resolution (up to 1600px max to avoid excessive memory usage)
+          const maxDim = Math.max(img.width || 1, img.height || 1);
+          const scale1 = maxDim > 1600 ? 1600 / maxDim : 1;
+          decodedRaw = decodeCanvasWithJsQR(
+            img,
+            Math.max(1, Math.round(img.width * scale1)),
+            Math.max(1, Math.round(img.height * scale1))
+          );
+
+          // Pass 2: downscaled retry for noisy phone camera screenshots
+          if (!decodedRaw && maxDim > 700) {
+            const scale2 = 640 / maxDim;
+            decodedRaw = decodeCanvasWithJsQR(
+              img,
+              Math.max(1, Math.round(img.width * scale2)),
+              Math.max(1, Math.round(img.height * scale2))
+            );
+          }
+
+          // Pass 3: native BarcodeDetector fallback when available
+          if (!decodedRaw && barcodeDetectorRef.current) {
+            try {
+              const barcodes = await barcodeDetectorRef.current.detect(img);
+              if (barcodes?.length > 0 && barcodes[0].rawValue) {
+                decodedRaw = String(barcodes[0].rawValue).trim();
+              }
+            } catch {
+              // ignore BarcodeDetector errors on static image
+            }
+          }
+
+          if (decodedRaw) {
+            const token = cleanAndExtractToken(decodedRaw);
             handleValidateToken(token);
           } else {
             setIsScanning(false);

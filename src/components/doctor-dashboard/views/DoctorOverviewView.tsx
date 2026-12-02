@@ -89,7 +89,10 @@ export const DoctorOverviewView: React.FC<DoctorOverviewViewProps> = ({
   useEffect(() => {
     fetchDoctorRequests();
     fetchDashboardData();
-    const interval = setInterval(fetchDoctorRequests, 8000);
+    const interval = setInterval(() => {
+      fetchDoctorRequests();
+      fetchDashboardData();
+    }, 10000);
 
     const unsubHealth = socketService.subscribeToHealthShareEvents(() => {
       fetchDoctorRequests();
@@ -98,11 +101,19 @@ export const DoctorOverviewView: React.FC<DoctorOverviewViewProps> = ({
       fetchDoctorRequests();
       fetchDashboardData();
     });
+    const unsubAppts = socketService.subscribeToAppointmentEvents(() => {
+      fetchDashboardData();
+    });
+    const unsubCalls = socketService.subscribeToVideoCallEvents(() => {
+      fetchDashboardData();
+    });
 
     return () => {
       clearInterval(interval);
       unsubHealth();
       unsubNotif();
+      unsubAppts();
+      unsubCalls();
     };
   }, []);
 
@@ -340,20 +351,34 @@ export const DoctorOverviewView: React.FC<DoctorOverviewViewProps> = ({
                       <span className={`text-[10px] font-black uppercase tracking-widest px-2.5 py-1 rounded-md border shadow-sm ${apt.statusColor || 'bg-blue-500/15 text-blue-600 border-blue-500/30'}`}>
                         {apt.status === 'Scheduled' ? t("doctor.appointments.scheduled", "Scheduled") : apt.status === 'In Consultation' ? t("doctor.appointments.in_consultation", "In Consultation") : apt.status === 'Completed' ? t("doctor.appointments.completed", "Completed") : apt.status === 'Delayed' ? t("doctor.appointments.delayed", "Delayed") : apt.status}
                       </span>
-                      <button 
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (apt.patientId && onSelectPatient) {
-                            onSelectPatient(apt.patientId, apt.patientName);
-                          } else {
-                            onNavigate('patient-360');
-                          }
-                        }}
-                        className="text-[11px] font-black text-white dark:text-slate-900 bg-gradient-to-r from-teal-500 to-cyan-500 hover:from-teal-400 hover:to-cyan-400 flex items-center gap-1.5 cursor-pointer px-4 py-2 rounded-xl shadow-[0_4px_15px_rgba(20,184,166,0.3)] dark:shadow-teal-500/20 transition-all hover:scale-105"
-                      >
-                        <span>{t("doctor.overview.chart_360", "Chart 360°")}</span>
-                        <ArrowUpRight className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-2">
+                        {apt.isTele && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onNavigate('video-consultation');
+                            }}
+                            className="text-[11px] font-black text-white bg-gradient-to-r from-indigo-500 to-blue-600 hover:from-indigo-400 hover:to-blue-500 flex items-center gap-1.5 cursor-pointer px-3.5 py-2 rounded-xl shadow-md transition-all hover:scale-105"
+                          >
+                            <Video className="w-3.5 h-3.5" />
+                            <span>Video Call</span>
+                          </button>
+                        )}
+                        <button 
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (apt.patientId && onSelectPatient) {
+                              onSelectPatient(apt.patientId, apt.patientName);
+                            } else {
+                              onNavigate('patient-360');
+                            }
+                          }}
+                          className="text-[11px] font-black text-white dark:text-slate-900 bg-gradient-to-r from-teal-500 to-cyan-500 hover:from-teal-400 hover:to-cyan-400 flex items-center gap-1.5 cursor-pointer px-4 py-2 rounded-xl shadow-[0_4px_15px_rgba(20,184,166,0.3)] dark:shadow-teal-500/20 transition-all hover:scale-105"
+                        >
+                          <span>{t("doctor.overview.chart_360", "Chart 360°")}</span>
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))
