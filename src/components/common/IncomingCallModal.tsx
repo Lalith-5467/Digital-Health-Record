@@ -3,6 +3,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { PhoneCall, PhoneOff, Video, User, ShieldCheck } from 'lucide-react';
 import { teleConsultationService, type TeleConsultationCallSession } from '../../services/teleConsultationService';
 import { videoConsultationApi } from '../../services/videoConsultationApi';
+import { socketService } from '../../services/socketService';
+import { profileApi } from '../../services/dhrApis';
 
 interface IncomingCallModalProps {
   currentDoctorName?: string;
@@ -14,6 +16,8 @@ export const IncomingCallModal: React.FC<IncomingCallModalProps> = ({
   onAcceptCall,
 }) => {
   const [activeSession, setActiveSession] = useState<TeleConsultationCallSession | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [isProcessing, setIsProcessing] = useState(false);
 
   // Play realistic electronic telephone ringing chime when receiving a call
   useEffect(() => {
@@ -77,79 +81,125 @@ export const IncomingCallModal: React.FC<IncomingCallModalProps> = ({
   }, [activeSession?.sessionId]);
 
   useEffect(() => {
-    // 1. Check initial active session
-    const current = teleConsultationService.getActiveSession();
-    if (current && current.status === 'calling') {
-      setActiveSession(current);
-    }
+    let isMounted = true;
+    let verifiedDoctorId: string | null = null;
 
-    // 2. Poll/query pending requests from backend on mount as a resilient fallback
+    // Resolve logged-in doctor's profile ID to guarantee ownership isolation
+    profileApi
+      .getDoctorProfile()
+      .then((res) => {
+        if (isMounted && res?.data?.id) {
+          verifiedDoctorId = res.data.id;
+        }
+      })
+      .catch(() => {});
+
+    // 1. Query pending requests from backend on mount, socket reconnect, and lightweight fallback interval
     const checkPendingRequests = async () => {
       try {
         const requests = await videoConsultationApi.getDoctorRequests();
+        if (!isMounted) return;
         const pending = requests?.find((r: any) => r.status === 'PENDING');
         if (pending) {
-          const session = {
-            sessionId: pending.id,
+          const createdSession = teleConsultationService.initiateCall({
             consultationId: pending.id,
             roomId: pending.roomId || undefined,
-            appointmentId: `APT-${pending.id.slice(-5).toUpperCase()}`,
             patientId: pending.patientId,
             patientName: pending.patient?.fullName || 'Patient',
             patientAvatar: pending.patient?.avatar || undefined,
             doctorId: pending.doctorId,
             doctorName: currentDoctorName || 'Doctor',
-            status: 'calling' as const,
-            startedAt: new Date(pending.createdAt || Date.now()).getTime(),
-          };
-          teleConsultationService.initiateCall(session);
-          setActiveSession(session);
+            status: 'calling',
+            backendStatus: pending.status,
+          });
+          setActiveSession(createdSession);
         }
-      } catch (err) {
+      } catch {
         // Silent catch if not currently logged in as doctor
       }
     };
     checkPendingRequests();
 
-    // 3. Listen to live teleconsultation broadcast / socket events
+    const pollInterval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        const current = teleConsultationService.getActiveSession();
+        if (!current || current.status !== 'calling') {
+          checkPendingRequests();
+        }
+      }
+    }, 5000);
+
+    const unsubscribeConn = socketService.onConnectionChange((connected) => {
+      if (connected) {
+        checkPendingRequests();
+      }
+    });
+
+    // 2. Listen to live socket events strictly scoped to the authenticated doctor
     const unsubscribe = teleConsultationService.subscribe((session) => {
-      // Check if there is an active calling session directed at doctors
-      if (session && session.status === 'calling') {
+      if (session && session.status === 'calling' && session.consultationId) {
+        if (verifiedDoctorId && session.doctorId && session.doctorId !== verifiedDoctorId) {
+          return;
+        }
+        setActionError(null);
         setActiveSession(session);
       } else {
         setActiveSession(null);
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      isMounted = false;
+      clearInterval(pollInterval);
+      unsubscribeConn();
+      unsubscribe();
+    };
   }, [currentDoctorName]);
 
   if (!activeSession) return null;
 
   const handleAccept = async () => {
-    if (activeSession.consultationId) {
-      try {
-        await videoConsultationApi.acceptRequest(activeSession.consultationId);
-      } catch (err) {
-        console.error('Failed to accept video consultation API:', err);
+    if (isProcessing || !activeSession.consultationId) return;
+    setIsProcessing(true);
+    setActionError(null);
+    try {
+      const accepted = await videoConsultationApi.acceptRequest(activeSession.consultationId);
+      const updated = teleConsultationService.acceptCall(accepted?.roomId || undefined, accepted?.status || 'ACCEPTED');
+      if (updated) {
+        onAcceptCall(updated);
       }
-    }
-    const updated = teleConsultationService.acceptCall();
-    if (updated) {
-      onAcceptCall(updated);
+    } catch (err: any) {
+      console.error('Failed to accept video consultation API:', err);
+      if (err?.status === 404 || err?.status === 409) {
+        teleConsultationService.rejectCall();
+        setActiveSession(null);
+      } else {
+        setActionError(err?.message || 'Failed to accept consultation.');
+      }
+    } finally {
+      setIsProcessing(false);
     }
   };
 
   const handleDecline = async () => {
+    if (isProcessing) return;
+    setIsProcessing(true);
+    setActionError(null);
     if (activeSession.consultationId) {
       try {
         await videoConsultationApi.declineRequest(activeSession.consultationId);
-      } catch (err) {
+      } catch (err: any) {
         console.error('Failed to decline video consultation API:', err);
+        if (err?.status !== 404 && err?.status !== 409) {
+          setActionError(err?.message || 'Failed to decline consultation.');
+          setIsProcessing(false);
+          return;
+        }
       }
     }
     teleConsultationService.rejectCall();
     setActiveSession(null);
+    setIsProcessing(false);
   };
 
   return (
@@ -196,10 +246,16 @@ export const IncomingCallModal: React.FC<IncomingCallModalProps> = ({
           </div>
 
           {/* Action buttons */}
+          {actionError && (
+            <div className="mb-3 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-300 text-xs font-semibold">
+              {actionError}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3 pt-2">
             <button
               onClick={handleDecline}
-              className="flex items-center justify-center gap-2 py-3.5 px-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-rose-600 dark:text-rose-400 font-bold text-xs border border-rose-200 dark:border-rose-900 transition-all cursor-pointer"
+              disabled={isProcessing}
+              className="flex items-center justify-center gap-2 py-3.5 px-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-rose-600 dark:text-rose-400 font-bold text-xs border border-rose-200 dark:border-rose-900 transition-all cursor-pointer disabled:opacity-50"
             >
               <PhoneOff className="w-4 h-4" />
               <span>Decline</span>
@@ -207,7 +263,8 @@ export const IncomingCallModal: React.FC<IncomingCallModalProps> = ({
 
             <button
               onClick={handleAccept}
-              className="flex items-center justify-center gap-2 py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white font-black text-xs shadow-lg shadow-emerald-500/30 transition-all hover:scale-102 cursor-pointer"
+              disabled={isProcessing}
+              className="flex items-center justify-center gap-2 py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white font-black text-xs shadow-lg shadow-emerald-500/30 transition-all hover:scale-102 cursor-pointer disabled:opacity-50"
             >
               <Video className="w-4 h-4" />
               <span>Attend Video Call</span>

@@ -15,11 +15,12 @@ import {
   ArrowRight
 } from 'lucide-react';
 import type { ConsultationDoctor } from './consultationData';
-import { AVAILABLE_CONSULTATION_DOCTORS } from './consultationData';
 
 interface DoctorSelectionModalProps {
   isOpen: boolean;
   onClose: () => void;
+  doctors: ConsultationDoctor[];
+  isLoading?: boolean;
   selectedDoctorId: string;
   onSelectDoctor: (doctor: ConsultationDoctor) => void;
 }
@@ -27,6 +28,8 @@ interface DoctorSelectionModalProps {
 export const DoctorSelectionModal: React.FC<DoctorSelectionModalProps> = ({
   isOpen,
   onClose,
+  doctors,
+  isLoading = false,
   selectedDoctorId,
   onSelectDoctor,
 }) => {
@@ -42,7 +45,7 @@ export const DoctorSelectionModal: React.FC<DoctorSelectionModalProps> = ({
     { id: 'Pediatric', label: 'Pediatrics' },
   ];
 
-  const filteredDoctors = AVAILABLE_CONSULTATION_DOCTORS.filter((doc) => {
+  const filteredDoctors = doctors.filter((doc) => {
     const q = searchQuery.toLowerCase().trim();
     const matchQuery = 
       doc.name.toLowerCase().includes(q) ||
@@ -131,7 +134,15 @@ export const DoctorSelectionModal: React.FC<DoctorSelectionModalProps> = ({
 
           {/* DOCTOR LIST */}
           <div className="p-4 overflow-y-auto space-y-3 flex-1">
-            {filteredDoctors.length === 0 ? (
+            {isLoading ? (
+              <div className="py-12 text-center text-slate-400 text-xs font-medium">
+                Loading active doctors from directory...
+              </div>
+            ) : doctors.length === 0 ? (
+              <div className="py-12 text-center text-slate-400 text-xs font-medium">
+                No active doctors are currently available for video consultation.
+              </div>
+            ) : filteredDoctors.length === 0 ? (
               <div className="py-12 text-center text-slate-400 text-xs">
                 No doctors found matching "{searchQuery}"
               </div>
@@ -153,11 +164,17 @@ export const DoctorSelectionModal: React.FC<DoctorSelectionModalProps> = ({
                   >
                     <div className="flex items-start gap-3.5">
                       <div className="relative shrink-0">
-                        <img
-                          src={doc.avatarUrl}
-                          alt={doc.name}
-                          className="w-14 h-14 rounded-2xl object-cover border border-slate-100 dark:border-slate-800 shadow-sm"
-                        />
+                        {doc.avatarUrl ? (
+                          <img
+                            src={doc.avatarUrl}
+                            alt={doc.name}
+                            className="w-14 h-14 rounded-2xl object-cover border border-slate-100 dark:border-slate-800 shadow-sm"
+                          />
+                        ) : (
+                          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-teal-500 to-cyan-600 text-white font-black text-lg flex items-center justify-center border border-slate-100 dark:border-slate-800 shadow-sm uppercase">
+                            {doc.name.replace(/^Dr\.?\s*/i, '').charAt(0) || 'D'}
+                          </div>
+                        )}
                         <span className="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900" />
                       </div>
 
@@ -179,12 +196,16 @@ export const DoctorSelectionModal: React.FC<DoctorSelectionModalProps> = ({
                           <Building2 className="w-3 h-3 text-slate-400" />
                           <span>{doc.hospital}</span>
                         </p>
-                        <div className="flex items-center gap-2 pt-1 text-[11px] text-slate-500">
-                          <span className="flex items-center gap-1 text-amber-500 font-bold bg-amber-50 dark:bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-200/50">
-                            <Star className="w-3 h-3 fill-amber-500" /> {doc.rating}
-                          </span>
-                          <span className="font-medium">• {doc.experienceYears}+ yrs exp</span>
-                          <span className="font-medium">• {doc.languages.join(', ')}</span>
+                        <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-slate-500">
+                          {doc.rating !== null && doc.rating !== undefined && (
+                            <span className="flex items-center gap-1 text-amber-500 font-bold bg-amber-50 dark:bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-200/50">
+                              <Star className="w-3 h-3 fill-amber-500" /> {doc.rating}
+                            </span>
+                          )}
+                          <span className="font-medium">• {doc.experienceYears || 0}+ yrs exp</span>
+                          {Array.isArray(doc.languages) && doc.languages.length > 0 && (
+                            <span className="font-medium">• {doc.languages.join(', ')}</span>
+                          )}
                         </div>
                       </div>
                     </div>

@@ -77,7 +77,7 @@ export const Header: React.FC<HeaderProps> = ({
 
       // SCROLL-SPY ACTIVE NAV TAB DETECTION
       const sectionIds = ['home', 'features', 'doctors', 'abha'];
-      const scrollPosition = window.scrollY + 140;
+      const scrollPosition = window.scrollY + 100;
 
       for (let i = sectionIds.length - 1; i >= 0; i--) {
         const sectionId = sectionIds[i];
@@ -216,7 +216,7 @@ export const Header: React.FC<HeaderProps> = ({
             : 'bg-white/90 dark:bg-[#0b1120]/90 backdrop-blur-md border-b border-slate-100 dark:border-slate-800 shadow-xs'
         }`}
       >
-        <div className="w-full px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between gap-4">
+        <div className="w-full px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           
           {/* BRAND LOGO */}
           <button
@@ -224,24 +224,24 @@ export const Header: React.FC<HeaderProps> = ({
             className="flex items-center text-left focus:outline-none group cursor-pointer shrink-0"
             aria-label="MediCare Home"
           >
-            <Logo variant="auto" />
+            <Logo variant="auto" compact />
           </button>
 
           {/* DESKTOP NAV LINKS */}
-          <nav className="hidden lg:flex items-center gap-7 relative">
+          <nav className="hidden lg:flex items-center gap-5 xl:gap-6 relative">
             {navItems.map((item: any) => {
               const isActive = activeTab === item.id;
               if (item.isMega) {
                 return (
                   <div 
                     key={item.id}
-                    className="relative group py-2"
+                    className="relative group py-1.5"
                     onMouseEnter={() => setServicesMenuOpen(true)}
                     onMouseLeave={() => setServicesMenuOpen(false)}
                   >
                     <button
                       onClick={() => handleNavClick('services')}
-                      className={`text-sm transition-colors duration-200 flex items-center gap-1 cursor-pointer py-1 ${
+                      className={`text-[13px] transition-colors duration-200 flex items-center gap-1 cursor-pointer py-1 whitespace-nowrap ${
                         isActive || servicesMenuOpen
                           ? 'text-[#00a896] font-bold'
                           : 'text-slate-600 dark:text-slate-300 font-semibold hover:text-[#00a896] dark:hover:text-white'
@@ -296,7 +296,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   key={item.id}
                   onClick={() => handleNavClick(item.id)}
-                  className={`text-sm transition-colors duration-200 relative py-1 flex items-center gap-1 cursor-pointer ${
+                  className={`text-[13px] transition-colors duration-200 relative py-1 flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                     isActive
                       ? 'text-[#00a896] font-bold'
                       : 'text-slate-600 dark:text-slate-300 font-semibold hover:text-[#00a896] dark:hover:text-white'
@@ -304,7 +304,7 @@ export const Header: React.FC<HeaderProps> = ({
                 >
                   {item.label}
                   {isActive && (
-                    <span className="absolute -bottom-1 left-0 right-0 h-0.5 bg-[#00a896] rounded-full" />
+                    <span className="absolute -bottom-0.5 left-0 right-0 h-[2px] bg-[#00a896] rounded-full" />
                   )}
                 </button>
               );
@@ -312,19 +312,19 @@ export const Header: React.FC<HeaderProps> = ({
           </nav>
 
           {/* RIGHT ACTIONS */}
-          <div className="hidden lg:flex items-center space-x-3 shrink-0">
+          <div className="hidden lg:flex items-center gap-2 shrink-0">
 
             {/* THEME TOGGLE */}
             <div className="flex items-center">
-              <ThemeToggle />
+              <ThemeToggle className="!w-8 !h-8 rounded-lg" />
             </div>
 
             {/* AUTH BUTTONS */}
-            <div className="flex items-center gap-2.5 ml-1">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => onNavigate('login')}
-                className="h-10 px-4 text-sm font-bold text-[#00a896] hover:text-teal-700 dark:hover:text-cyan-300 hover:bg-teal-50/80 dark:hover:bg-teal-950/40 rounded-xl transition-all cursor-pointer inline-flex items-center justify-center border border-teal-500/20 hover:border-teal-500/40"
+                className="h-8 px-3.5 text-xs font-bold text-[#00a896] hover:text-teal-700 dark:hover:text-cyan-300 hover:bg-teal-50/80 dark:hover:bg-teal-950/40 rounded-lg transition-all cursor-pointer inline-flex items-center justify-center border border-teal-500/25 hover:border-teal-500/50 whitespace-nowrap"
               >
                 Sign In
               </button>
@@ -332,7 +332,7 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('register')}
-                className="h-10 px-5 text-sm font-black text-white bg-gradient-to-r from-[#00a896] to-teal-600 hover:from-teal-600 hover:to-cyan-600 rounded-xl transition-all shadow-md shadow-teal-500/25 hover:shadow-lg inline-flex items-center justify-center cursor-pointer active:scale-95"
+                className="h-8 px-4 text-xs font-bold text-white bg-gradient-to-r from-[#00a896] to-teal-600 hover:from-teal-600 hover:to-cyan-600 rounded-lg transition-all shadow-sm hover:shadow inline-flex items-center justify-center cursor-pointer active:scale-95 whitespace-nowrap"
               >
                 Register
               </button>
@@ -340,15 +340,15 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* MOBILE TOGGLE */}
-          <div className="flex lg:hidden items-center space-x-2">
-            <ThemeToggle />
+          <div className="flex lg:hidden items-center gap-1.5">
+            <ThemeToggle className="!w-8 !h-8 rounded-lg" />
 
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               aria-label="Toggle Menu"
-              className="p-2 rounded-lg text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800"
+              className="p-1.5 rounded-lg text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800"
             >
-              {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
           </div>
         </div>

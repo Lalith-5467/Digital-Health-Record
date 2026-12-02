@@ -24,6 +24,7 @@ import {
   type WidgetConfigItem
 } from '../../../services/dhrApis';
 import { useSiteConfig } from '../../../context/ConfigContext';
+import { LegalDocumentsEditorCard } from '../LegalDocumentsEditorCard';
 
 interface AdminSystemSettingsViewProps {
   currentRole?: 'Admin' | 'Super Admin';
@@ -3964,6 +3965,9 @@ export const AdminSystemSettingsView: React.FC<AdminSystemSettingsViewProps> = (
                   </div>
                 )}
               </div>
+
+              {/* MYSQL-BACKED LEGAL, PRIVACY & ABDM COMPLIANCE DOCUMENTS EDITOR */}
+              <LegalDocumentsEditorCard onShowToast={showToast} />
             </div>
           )}
 

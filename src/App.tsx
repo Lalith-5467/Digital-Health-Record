@@ -1078,7 +1078,7 @@ export const App: React.FC = () => {
       <ThemeProvider storageKey="medicare-theme">
         <GlobalToastManager currentPage={currentPage} />
         <GlobalNotificationListener activeRole={activeRole} isDashboard={currentPage === 'dashboard'} />
-        <div className={`min-h-screen w-full overflow-x-hidden bg-white dark:bg-[#0b1120] text-slate-900 dark:text-white transition-colors duration-300 selection:bg-[#0f3980] selection:text-white ${showHeaderAndFooter ? 'pt-20' : ''}`}>
+        <div className={`min-h-screen w-full overflow-x-hidden bg-white dark:bg-[#0b1120] text-slate-900 dark:text-white transition-colors duration-300 selection:bg-[#0f3980] selection:text-white ${showHeaderAndFooter ? 'pt-16' : ''}`}>
           
           {/* HEADER & TOP BAR (HIDE ON DASHBOARD, LOGIN & REGISTER) */}
           {showHeaderAndFooter && (

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../config/prisma';
 import { invalidateRbacCache } from '../middleware/role.middleware';
+import { LegalService } from '../services/legal.service';
 
 export const DEFAULT_BRANDING = {
   appName: 'MediCare Digital Health Record',
@@ -1357,6 +1358,67 @@ export const resetRoleWidgets = async (req: Request, res: Response, next: NextFu
       success: true,
       message: `Widgets for ${role} restored to pristine defaults.`,
       data: dashboards[role],
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Public: Get active portal-specific Terms of Service, ABDM Protocol, and Privacy Policy documents from MySQL
+ */
+export const getLegalDocuments = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const portal = typeof req.query.portal === 'string' ? req.query.portal : undefined;
+    const documents = await LegalService.getAllDocuments(portal);
+    res.status(200).json({
+      success: true,
+      data: documents,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Public: Get a single active portal-specific legal document by slug ('terms' | 'abdm' | 'privacy') from MySQL
+ */
+export const getLegalDocumentBySlug = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const slug = String(req.params.slug || '');
+    const portal = typeof req.query.portal === 'string' ? req.query.portal : undefined;
+    const doc = await LegalService.getDocumentBySlug(slug, portal);
+    if (!doc) {
+      res.status(404).json({ success: false, message: `Legal document '${slug}' not found.` });
+      return;
+    }
+    res.status(200).json({
+      success: true,
+      data: doc,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Protected (Admin & Super Admin): Update a portal-specific legal document in MySQL
+ */
+export const updateLegalDocument = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    if (req.user?.isViewOnly) {
+      res.status(403).json({ success: false, message: 'Access denied: View-only accounts cannot modify legal documents.' });
+      return;
+    }
+
+    const slug = String(req.params.slug || '');
+    const portal = typeof req.query.portal === 'string' ? req.query.portal : req.body?.portal;
+    const updatedBy = req.user?.id || req.user?.email || 'ADMIN';
+    const doc = await LegalService.updateDocument(slug, req.body || {}, updatedBy, portal);
+    res.status(200).json({
+      success: true,
+      message: `${doc.title} updated successfully.`,
+      data: doc,
     });
   } catch (error) {
     next(error);

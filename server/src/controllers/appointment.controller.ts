@@ -255,7 +255,7 @@ export const getDoctorSlotsController = async (
 
     res.status(200).json({
       success: true,
-      data: { doctorId, date: dateStr, availabilities, slots },
+      data: { doctorId, date: dateStr, availabilities, slots, bookedSlots: Array.from(bookedSet) },
     });
   } catch (error) {
     next(error);

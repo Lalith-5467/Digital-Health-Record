@@ -33,6 +33,8 @@ import { RescheduleModal } from './RescheduleModal';
 import { CancelConfirmModal } from './CancelConfirmModal';
 import { ReminderModal } from './ReminderModal';
 import { appointmentApi, reminderApi } from '../../services/dhrApis';
+import { socketService } from '../../services/socketService';
+import { teleConsultationService } from '../../services/teleConsultationService';
 import { useLanguage } from '../../context/LanguageContext';
 
 interface UserProfile {
@@ -257,9 +259,13 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({
       fetchLiveAppointments();
     };
     window.addEventListener('health_workflow_updated', handleUpdate);
+    const unsubAppointments = socketService.subscribeToAppointmentEvents(() => {
+      fetchLiveAppointments();
+    });
 
     return () => {
       window.removeEventListener('health_workflow_updated', handleUpdate);
+      unsubAppointments();
     };
   }, []);
 
@@ -307,19 +313,22 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({
     }
   };
 
-  const handleConfirmNewBooking = async (newApt: Partial<Appointment>) => {
+  const handleConfirmNewBooking = async (newApt: Partial<Appointment>): Promise<boolean> => {
     try {
       let appointmentDateIso = new Date().toISOString();
       if (newApt.date) {
         const parsed = new Date(newApt.date);
         if (!isNaN(parsed.getTime())) {
-          appointmentDateIso = parsed.toISOString();
+          const yyyy = parsed.getFullYear();
+          const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+          const dd = String(parsed.getDate()).padStart(2, '0');
+          appointmentDateIso = `${yyyy}-${mm}-${dd}T12:00:00.000Z`;
         }
       }
 
       if (!newApt.doctorId) {
         showToast('Please select a valid specialist before booking.');
-        return;
+        return false;
       }
 
       const res = await appointmentApi.createAppointment({
@@ -333,11 +342,15 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({
       if (res && res.data) {
         await fetchLiveAppointments();
         window.dispatchEvent(new Event('health_workflow_updated'));
+        window.dispatchEvent(new Event('notifications_updated'));
         showToast(`✓ Appointment booked with ${newApt.doctorName || 'doctor'}`);
+        return true;
       }
+      return false;
     } catch (e: any) {
       console.error('Failed to sync appointment with backend', e);
       showToast(`❌ Booking Failed: ${e?.message || 'Server error occurred'}`);
+      return false;
     }
   };
 
@@ -576,7 +589,10 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({
             <div className="flex items-center gap-2 self-stretch sm:self-auto">
               {nextAppointment.type === 'Video' && (
                 <button
-                  onClick={() => onNavigate('video-consultation')}
+                  onClick={() => {
+                    teleConsultationService.setPendingDoctorTarget(nextAppointment.doctorId, nextAppointment.reason);
+                    onNavigate('video-consultation');
+                  }}
                   className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl font-extrabold text-xs text-white bg-gradient-to-r from-[#00a896] to-teal-600 hover:from-teal-600 hover:to-teal-700 transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md hover:scale-102"
                 >
                   <Video className="w-4 h-4 text-white" />
@@ -903,7 +919,10 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({
 
                     {apt.type === 'Video' && (
                       <button
-                        onClick={() => onNavigate('video-consultation')}
+                        onClick={() => {
+                          teleConsultationService.setPendingDoctorTarget(apt.doctorId, apt.reason);
+                          onNavigate('video-consultation');
+                        }}
                         className="px-4 py-2 rounded-xl bg-[#00a896] hover:bg-[#00897b] text-white text-xs font-extrabold transition-all shadow-md cursor-pointer flex items-center gap-1.5"
                       >
                         <Video className="w-4 h-4" />
@@ -1015,6 +1034,10 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({
         onClose={() => setBookingModalOpen(false)}
         initialDoctor={selectedDoctorForBooking}
         onConfirmBooking={handleConfirmNewBooking}
+        onStartVideoCall={(doctorId, reason) => {
+          teleConsultationService.setPendingDoctorTarget(doctorId, reason);
+          onNavigate('video-consultation');
+        }}
       />
 
       <DoctorProfileDrawer
@@ -1034,7 +1057,10 @@ export const AppointmentsView: React.FC<AppointmentsViewProps> = ({
         onClose={() => setDetailDrawerTarget(null)}
         onJoin={(apt) => {
           setDetailDrawerTarget(null);
-          if (apt.type === 'Video') onNavigate('video-consultation');
+          if (apt.type === 'Video') {
+            teleConsultationService.setPendingDoctorTarget(apt.doctorId, apt.reason);
+            onNavigate('video-consultation');
+          }
         }}
         onReschedule={(apt) => {
           setDetailDrawerTarget(null);

@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ArrowUp } from 'lucide-react';
 import { Logo } from '../ui/Logo';
 import { FacebookIcon, TwitterIcon, LinkedinIcon, InstagramIcon } from '../ui/SocialIcons';
 import { useSiteConfig } from '../../context/ConfigContext';
+import { TermsProtocolModal, type LegalTab } from '../auth/TermsProtocolModal';
 
 interface FooterProps {
   onNavigate: (sectionId: string) => void;
@@ -10,6 +11,9 @@ interface FooterProps {
 }
 
 export const Footer: React.FC<FooterProps> = ({ onNavigate, isLoggedIn = false }) => {
+  const [legalModalOpen, setLegalModalOpen] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalTab>('privacy');
+
   let footerConfig: any = null;
   try {
     const siteConfig = useSiteConfig();
@@ -139,7 +143,32 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate, isLoggedIn = false }
               <li><a href="#register" onClick={(e) => handleFooterClick(e, 'register')} className="hover:text-white transition-colors">Create Account</a></li>
               <li><a href="#about" onClick={(e) => handleFooterClick(e, 'about')} className="hover:text-white transition-colors">About Us</a></li>
               <li><a href="#features" onClick={(e) => handleFooterClick(e, 'features')} className="hover:text-white transition-colors">Health Features</a></li>
-              <li><a href="#privacy" onClick={(e) => handleFooterClick(e, 'privacy')} className="hover:text-white transition-colors">Privacy Policy</a></li>
+              <li>
+                <a
+                  href="#privacy"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setLegalModalTab('privacy');
+                    setLegalModalOpen(true);
+                  }}
+                  className="hover:text-white transition-colors cursor-pointer"
+                >
+                  Privacy Policy
+                </a>
+              </li>
+              <li>
+                <a
+                  href="#terms"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setLegalModalTab('terms');
+                    setLegalModalOpen(true);
+                  }}
+                  className="hover:text-white transition-colors cursor-pointer"
+                >
+                  Terms of Service
+                </a>
+              </li>
             </ul>
           </div>
         )}
@@ -151,7 +180,16 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate, isLoggedIn = false }
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <p>{footerText}</p>
           <div className="flex items-center gap-6">
-            <span className="text-slate-400 font-medium">Patient Privacy & ABDM Certified Platform</span>
+            <button
+              type="button"
+              onClick={() => {
+                setLegalModalTab('abdm');
+                setLegalModalOpen(true);
+              }}
+              className="text-slate-400 hover:text-white font-medium transition-colors cursor-pointer"
+            >
+              Patient Privacy &amp; ABDM Certified Platform
+            </button>
             <button
               onClick={scrollToTop}
               aria-label="Back to Top"
@@ -164,6 +202,12 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate, isLoggedIn = false }
         </div>
       </div>
 
+      <TermsProtocolModal
+        isOpen={legalModalOpen}
+        portal="general"
+        initialTab={legalModalTab}
+        onClose={() => setLegalModalOpen(false)}
+      />
     </footer>
   );
 };

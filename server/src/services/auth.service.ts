@@ -176,7 +176,7 @@ export class AuthService {
     name?: string,
     role?: string,
     purpose: OtpPurpose = OtpPurpose.REGISTER
-  ): Promise<{ success: boolean; message: string; previewCode?: string }> {
+  ): Promise<{ success: boolean; message: string; emailDelivered?: boolean }> {
     const tTotalStart = performance.now();
 
     if (!email || !EMAIL_REGEX.test(email)) {
@@ -201,7 +201,7 @@ export class AuthService {
     // Generate cryptographically secure 6-digit numeric OTP
     const code = crypto.randomInt(100000, 999999).toString();
     const codeHash = hashSha256(code);
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 minutes
 
     // Remove previous unverified OTPs for this email & purpose and insert new record in MySQL
     await prisma.$transaction([
@@ -219,13 +219,14 @@ export class AuthService {
       }),
     ]);
 
-    // Send OTP via SMTP email
+    // Send OTP via SMTP email with resilient dual-port fallback (587 -> 465 SSL)
     try {
       await EmailService.sendVerificationOtpEmail(normalizedEmail, code, name, role);
     } catch (emailErr: any) {
-      console.error(`[Email Verification OTP] Delivery failed for ${normalizedEmail}:`, emailErr.message || emailErr);
-      const err: AppError = new Error('Failed to deliver verification email. Please verify the email address or try again.');
-      err.statusCode = 502;
+      const deliveryErrorMsg = emailErr?.message || 'SMTP delivery failed';
+      console.error(`[Email Verification OTP] SMTP dispatch failed for ${normalizedEmail}:`, deliveryErrorMsg);
+      const err: AppError = new Error(`Failed to deliver verification email to ${normalizedEmail}. Please check that the email address is correct and try again.`);
+      err.statusCode = 400;
       throw err;
     }
 
@@ -234,8 +235,8 @@ export class AuthService {
 
     return {
       success: true,
-      message: `Verification code sent to ${normalizedEmail}`,
-      ...(config.nodeEnv === 'development' ? { previewCode: code } : {}),
+      message: `Verification code sent to ${normalizedEmail}. Please check your inbox or spam/junk folder.`,
+      emailDelivered: true,
     };
   }
 

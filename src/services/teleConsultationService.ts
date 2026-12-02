@@ -14,7 +14,10 @@ export interface TeleConsultationCallSession {
   doctorSpeciality?: string;
   doctorAvatar?: string;
   status: 'calling' | 'connected' | 'rejected' | 'ended';
+  backendStatus?: string;
   startedAt: number;
+  durationSeconds?: number;
+  notes?: string;
 }
 
 export interface CallChatMessage {
@@ -24,6 +27,7 @@ export interface CallChatMessage {
   text: string;
   timestamp: string;
   isRead: boolean;
+  clientTempId?: string;
 }
 
 const CHANNEL_NAME = 'medicare_teleconsult_broadcast_channel';
@@ -32,16 +36,20 @@ type CallListener = (session: TeleConsultationCallSession | null) => void;
 type ChatListener = (messages: CallChatMessage[]) => void;
 
 function mapDbMessage(m: any): CallChatMessage {
-  const role = String(m.senderRole || '').toUpperCase();
+  const role = String(m.senderRole || m.sender || '').toUpperCase();
+  const formattedTime = m.createdAt
+    ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : (typeof m.timestamp === 'string' && !m.timestamp.includes('T')
+        ? m.timestamp
+        : new Date(m.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
   return {
     id: m.id,
     sender: role === 'DOCTOR' ? 'Doctor' : 'Patient',
     senderName: m.senderName || (role === 'DOCTOR' ? 'Doctor' : 'Patient'),
     text: m.text || '',
-    timestamp: m.createdAt
-      ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    timestamp: formattedTime,
     isRead: true,
+    ...(m.clientTempId ? { clientTempId: m.clientTempId } : {}),
   };
 }
 
@@ -51,6 +59,7 @@ class TeleConsultationService {
   private channel: BroadcastChannel | null = null;
   private activeSession: TeleConsultationCallSession | null = null;
   private chatMessages: CallChatMessage[] = [];
+  private pendingDoctorTarget: { doctorId: string; reason?: string } | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -81,7 +90,14 @@ class TeleConsultationService {
         // 3. Socket.IO Real-Time Video Consultation Chat Listener
         socketService.onConsultationChatMessage((data) => {
           if (data?.message) {
-            this.receiveSocketChatMessage(data.message);
+            if (
+              this.activeSession?.consultationId &&
+              data.consultationId &&
+              data.consultationId !== this.activeSession.consultationId
+            ) {
+              return;
+            }
+            this.receiveSocketChatMessage(mapDbMessage(data.message));
           }
         });
       } catch (e) {
@@ -97,7 +113,7 @@ class TeleConsultationService {
         sessionId: payload.consultationId,
         consultationId: payload.consultationId,
         roomId: payload.roomId || undefined,
-        appointmentId: `APT-${payload.consultationId.slice(-5).toUpperCase()}`,
+        appointmentId: payload.consultationId,
         patientId: payload.patientId,
         patientName: consultation?.patient?.fullName || 'Patient',
         patientAvatar: consultation?.patient?.avatar || undefined,
@@ -105,6 +121,7 @@ class TeleConsultationService {
         doctorName: consultation?.doctor?.fullName || 'Doctor',
         doctorSpeciality: consultation?.doctor?.speciality || undefined,
         status: 'calling',
+        backendStatus: payload.status || 'PENDING',
         startedAt: Date.now(),
       };
       this.activeSession = session;
@@ -115,11 +132,57 @@ class TeleConsultationService {
       if (current && (current.consultationId === payload.consultationId || current.sessionId === payload.consultationId)) {
         const updated: TeleConsultationCallSession = {
           ...current,
+          consultationId: payload.consultationId || current.consultationId,
           roomId: payload.roomId || current.roomId,
           status: 'connected',
+          backendStatus: payload.status || 'ACCEPTED',
         };
         this.activeSession = updated;
         this.broadcastSession(updated);
+      }
+    } else if (payload.event === 'call:status-changed') {
+      const current = this.activeSession;
+      if (current && (current.consultationId === payload.consultationId || current.sessionId === payload.consultationId)) {
+        const nextBackendStatus = payload.status;
+        let nextStatus = current.status;
+        if (
+          nextBackendStatus === 'ACCEPTED' ||
+          nextBackendStatus === 'WAITING_FOR_PATIENT' ||
+          nextBackendStatus === 'WAITING_FOR_DOCTOR' ||
+          nextBackendStatus === 'IN_PROGRESS'
+        ) {
+          nextStatus = 'connected';
+        } else if (
+          nextBackendStatus === 'DECLINED' ||
+          nextBackendStatus === 'CANCELLED' ||
+          nextBackendStatus === 'EXPIRED'
+        ) {
+          nextStatus = 'rejected';
+        } else if (nextBackendStatus === 'COMPLETED') {
+          nextStatus = 'ended';
+        }
+
+        const updated: TeleConsultationCallSession = {
+          ...current,
+          roomId: payload.roomId || current.roomId,
+          status: nextStatus,
+          backendStatus: nextBackendStatus,
+        };
+        this.activeSession = updated;
+        this.broadcastSession(updated);
+
+        if (nextStatus === 'rejected' || nextStatus === 'ended') {
+          setTimeout(() => {
+            if (this.activeSession?.consultationId === payload.consultationId) {
+              this.activeSession = null;
+              if (nextStatus === 'ended') {
+                this.chatMessages = [];
+                this.broadcastChat([]);
+              }
+              this.broadcastSession(null);
+            }
+          }, 800);
+        }
       }
     } else if (payload.event === 'call:declined') {
       const current = this.activeSession;
@@ -127,6 +190,7 @@ class TeleConsultationService {
         const updated: TeleConsultationCallSession = {
           ...current,
           status: 'rejected',
+          backendStatus: payload.status || 'DECLINED',
         };
         this.activeSession = updated;
         this.broadcastSession(updated);
@@ -138,9 +202,19 @@ class TeleConsultationService {
     } else if (payload.event === 'call:cancelled' || payload.event === 'call:ended') {
       const current = this.activeSession;
       if (current && (current.consultationId === payload.consultationId || current.sessionId === payload.consultationId)) {
+        const isCancelled = payload.event === 'call:cancelled';
         const updated: TeleConsultationCallSession = {
           ...current,
-          status: 'ended',
+          status: isCancelled ? 'rejected' : 'ended',
+          backendStatus: payload.status || (isCancelled ? 'CANCELLED' : 'COMPLETED'),
+          durationSeconds:
+            typeof payload.consultation?.durationSeconds === 'number'
+              ? payload.consultation.durationSeconds
+              : current.durationSeconds,
+          notes:
+            typeof payload.consultation?.notes === 'string'
+              ? payload.consultation.notes
+              : current.notes,
         };
         this.activeSession = updated;
         this.broadcastSession(updated);
@@ -156,6 +230,16 @@ class TeleConsultationService {
 
   public getActiveSession(): TeleConsultationCallSession | null {
     return this.activeSession;
+  }
+
+  public setPendingDoctorTarget(doctorId: string, reason?: string): void {
+    this.pendingDoctorTarget = doctorId ? { doctorId, reason } : null;
+  }
+
+  public consumePendingDoctorTarget(): { doctorId: string; reason?: string } | null {
+    const target = this.pendingDoctorTarget;
+    this.pendingDoctorTarget = null;
+    return target;
   }
 
   public async loadChatMessages(consultationId?: string): Promise<CallChatMessage[]> {
@@ -185,12 +269,14 @@ class TeleConsultationService {
     doctorName: string;
     doctorSpeciality?: string;
     doctorAvatar?: string;
+    status?: 'calling' | 'connected';
+    backendStatus?: string;
   }): TeleConsultationCallSession {
     const session: TeleConsultationCallSession = {
       sessionId: params.consultationId || `CALL-${Date.now()}`,
       consultationId: params.consultationId,
       roomId: params.roomId,
-      appointmentId: `APT-${(params.consultationId || Date.now().toString()).slice(-5).toUpperCase()}`,
+      appointmentId: params.consultationId || '',
       patientId: params.patientId,
       patientName: params.patientName,
       patientAvatar: params.patientAvatar,
@@ -198,7 +284,8 @@ class TeleConsultationService {
       doctorName: params.doctorName,
       doctorSpeciality: params.doctorSpeciality,
       doctorAvatar: params.doctorAvatar,
-      status: 'calling',
+      status: params.status || 'calling',
+      backendStatus: params.backendStatus || 'PENDING',
       startedAt: Date.now(),
     };
 
@@ -214,11 +301,13 @@ class TeleConsultationService {
     return session;
   }
 
-  public acceptCall(): TeleConsultationCallSession | null {
+  public acceptCall(roomId?: string, backendStatus?: string): TeleConsultationCallSession | null {
     if (!this.activeSession) return null;
 
     const updated: TeleConsultationCallSession = {
       ...this.activeSession,
+      roomId: roomId || this.activeSession.roomId,
+      backendStatus: backendStatus || 'ACCEPTED',
       status: 'connected',
     };
 
@@ -267,7 +356,16 @@ class TeleConsultationService {
   }
 
   public receiveSocketChatMessage(msg: CallChatMessage): void {
-    if (this.chatMessages.some((m) => m.id === msg.id)) {
+    const existingIndex = this.chatMessages.findIndex(
+      (m) =>
+        m.id === msg.id ||
+        Boolean(msg.clientTempId && (m.id === msg.clientTempId || m.clientTempId === msg.clientTempId))
+    );
+    if (existingIndex !== -1) {
+      const next = [...this.chatMessages];
+      next[existingIndex] = msg;
+      this.chatMessages = next;
+      this.broadcastChat(this.chatMessages);
       return;
     }
     this.chatMessages = [...this.chatMessages, msg];
@@ -288,6 +386,7 @@ class TeleConsultationService {
       text,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       isRead: true,
+      clientTempId: tempId,
     };
 
     this.chatMessages = [...this.chatMessages, newMsg];
@@ -296,19 +395,24 @@ class TeleConsultationService {
     const targetConsultationId = consultationIdOverride || this.activeSession?.consultationId;
 
     if (targetConsultationId) {
-      // Relay over Socket.IO to remote participant
-      socketService.sendConsultationChatMessage(targetConsultationId, newMsg);
-
-      // Persist message to MySQL via backend API
+      // Single authoritative persistence path: REST POST /messages persists once and broadcasts over Socket.IO
       apiClient
         .post<any>(`/video-consultations/${targetConsultationId}/messages`, {
           text,
           senderName,
+          clientTempId: tempId,
         })
         .then((res) => {
           if (res?.data?.id) {
             const persisted = mapDbMessage(res.data);
-            this.chatMessages = this.chatMessages.map((m) => (m.id === tempId ? persisted : m));
+            const hasPersisted = this.chatMessages.some((m) => m.id === persisted.id);
+            if (hasPersisted) {
+              this.chatMessages = this.chatMessages.filter((m) => m.id !== tempId);
+            } else if (this.chatMessages.some((m) => m.id === tempId)) {
+              this.chatMessages = this.chatMessages.map((m) => (m.id === tempId ? persisted : m));
+            } else {
+              this.chatMessages = [...this.chatMessages, persisted];
+            }
             this.broadcastChat(this.chatMessages);
           }
         })
@@ -326,11 +430,12 @@ class TeleConsultationService {
     return () => this.listeners.delete(cb);
   }
 
-  public subscribeChat(cb: ChatListener): () => void {
+  public subscribeChat(cb: ChatListener, consultationId?: string): () => void {
     this.chatListeners.add(cb);
     cb(this.chatMessages);
-    if (this.activeSession?.consultationId) {
-      this.loadChatMessages(this.activeSession.consultationId).catch(() => {});
+    const targetId = consultationId || this.activeSession?.consultationId;
+    if (targetId) {
+      this.loadChatMessages(targetId).catch(() => {});
     }
     return () => this.chatListeners.delete(cb);
   }

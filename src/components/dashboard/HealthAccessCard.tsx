@@ -26,6 +26,36 @@ export const HealthAccessCard: React.FC<HealthAccessCardProps> = ({
   const [requestsModalOpen, setRequestsModalOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
+  const [activeQrToken, setActiveQrToken] = useState<string>('');
+
+  useEffect(() => {
+    let active = true;
+    const syncActiveToken = async () => {
+      try {
+        const data = await healthShareApi.generateQRToken(30, {
+          abhaId,
+          patientId,
+        });
+        if (active && data?.token) {
+          setActiveQrToken(data.token);
+        }
+      } catch {
+        // Silent; modal handles explicit error display if opened
+      }
+    };
+    syncActiveToken();
+
+    const handleQrUpdated = (e: any) => {
+      if (e?.detail?.token) {
+        setActiveQrToken(e.detail.token);
+      }
+    };
+    window.addEventListener('health-share:qr-updated', handleQrUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('health-share:qr-updated', handleQrUpdated);
+    };
+  }, [abhaId, patientId]);
 
   useEffect(() => {
     const fetchPendingCount = async () => {
@@ -149,21 +179,20 @@ export const HealthAccessCard: React.FC<HealthAccessCardProps> = ({
             </p>
           </div>
 
-          {/* QR Code container — same as before */}
+          {/* QR Code container — always encodes active persisted MED-QR token when loaded */}
           <motion.div
             whileHover={{ scale: 1.06 }}
             whileTap={{ scale: 0.95 }}
             onClick={() => setModalOpen(true)}
-            className="p-1.5 bg-white dark:bg-slate-900 rounded-2xl border shadow-md cursor-pointer shrink-0 relative overflow-hidden group/qr"
-            style={{ borderColor: 'rgba(20,184,166,.2)' }}
+            className="p-1.5 bg-white dark:bg-slate-900 rounded-2xl border shadow-md cursor-pointer shrink-0 relative overflow-hidden group/qr flex items-center justify-center"
+            style={{ borderColor: 'rgba(20,184,166,.2)', width: 86, height: 86 }}
             title={t('card.qr_click_view', 'Click to view & scan full size QR Pass')}
           >
-            <motion.div
-              animate={{ y: [-36, 36, -36] }}
-              transition={{ repeat: Infinity, duration: 2, ease: 'easeInOut' }}
-              className="absolute left-0 right-0 top-1/2 h-0.5 bg-[#00a896] shadow-[0_0_8px_#00a896] z-20 pointer-events-none opacity-80"
-            />
-            <ABDMQRCodeSVG value={abhaId} size={72} className="block" />
+            {activeQrToken ? (
+              <ABDMQRCodeSVG value={activeQrToken} size={72} className="block" />
+            ) : (
+              <QrCode className="w-8 h-8 text-[#00a896] opacity-70" />
+            )}
           </motion.div>
         </div>
 

@@ -2,6 +2,8 @@ import { prisma } from '../config/prisma';
 import { AppointmentStatus, AppointmentType, Role } from '@prisma/client';
 import { AppError } from '../middleware/errorHandler';
 import { CaregiverService } from './caregiver.service';
+import { NotificationService } from './notification.service';
+import { getSocketServer } from '../socket';
 
 export interface CreateAppointmentDTO {
   doctorId: string;
@@ -226,34 +228,51 @@ export class AppointmentService {
       },
     });
 
-    // Create Notification for Patient
+    // Create Real-Time Notification for Patient
     const patientRecord = await prisma.patient.findUnique({ where: { id: patientId } });
-    if (patientRecord) {
-      await prisma.notification.create({
-        data: {
-          userId: patientRecord.userId,
-          title: 'Appointment Confirmed',
-          message: `Your appointment with ${doctor.fullName} on ${new Date(data.appointmentDate).toLocaleDateString()} at ${data.slotTime} is confirmed.`,
-          type: 'APPOINTMENT',
-          category: 'Appointment',
-          relatedModule: 'appointments',
-        },
-      });
+    if (patientRecord?.userId) {
+      await NotificationService.createNotification({
+        userId: patientRecord.userId,
+        title: 'Appointment Confirmed',
+        message: `Your appointment with ${doctor.fullName} on ${new Date(data.appointmentDate).toLocaleDateString()} at ${data.slotTime} is confirmed.`,
+        type: 'APPOINTMENT',
+        category: 'Appointment',
+        relatedModule: 'appointments',
+      }).catch((e) => console.error('Patient notification error:', e));
     }
 
-    // Create Notification for Doctor
+    // Create Real-Time Notification for Doctor
     if (doctor.userId) {
-      await prisma.notification.create({
-        data: {
-          userId: doctor.userId,
-          title: 'New Appointment Booked',
-          message: `Patient ${patientRecord?.fullName || 'Patient'} booked an appointment on ${new Date(data.appointmentDate).toLocaleDateString()} at ${data.slotTime}.`,
-          type: 'APPOINTMENT',
-          category: 'Appointment',
-          relatedModule: 'appointments',
-        },
-      });
+      const modeLabel = appointment.type === AppointmentType.VIDEO ? 'Video Consultation' : 'In-Clinic';
+      await NotificationService.createNotification({
+        userId: doctor.userId,
+        title: `New ${modeLabel} Booked`,
+        message: `Patient ${patientRecord?.fullName || 'Patient'} booked a ${modeLabel.toLowerCase()} on ${new Date(data.appointmentDate).toLocaleDateString()} at ${data.slotTime}.`,
+        type: 'APPOINTMENT',
+        category: 'Appointment',
+        relatedModule: appointment.type === AppointmentType.VIDEO ? 'video-consultation' : 'appointments',
+      }).catch((e) => console.error('Doctor notification error:', e));
     }
+
+    // Broadcast live appointment update to both Patient and Doctor dashboards
+    try {
+      const io = getSocketServer();
+      if (io) {
+        const rooms = new Set<string>([`doctor:${doctor.id}`, `patient:${patientId}`]);
+        if (doctor.userId) rooms.add(`user:${doctor.userId}`);
+        if (patientRecord?.userId) rooms.add(`user:${patientRecord.userId}`);
+        io.to(Array.from(rooms)).emit('appointment:updated', {
+          event: 'created',
+          appointmentId: appointment.id,
+          doctorId: doctor.id,
+          patientId,
+          type: appointment.type,
+          status: appointment.status,
+          appointmentDate: appointment.appointmentDate,
+          slotTime: appointment.slotTime,
+        });
+      }
+    } catch {}
 
     return appointment;
   }
@@ -285,19 +304,47 @@ export class AppointmentService {
       },
     });
 
-    // Notify patient when status changes
+    // Notify patient & doctor in real time when status changes
     if (data.status && data.status !== existing.status && updated.patient?.userId) {
-      await prisma.notification.create({
-        data: {
-          userId: updated.patient.userId,
-          title: `Appointment ${updated.status}`,
-          message: `Your appointment with ${updated.doctor.fullName} on ${new Date(updated.appointmentDate).toLocaleDateString()} is now ${updated.status.toLowerCase()}.`,
-          type: 'APPOINTMENT',
-          category: 'Appointment',
-          relatedModule: 'appointments',
-        },
-      });
+      await NotificationService.createNotification({
+        userId: updated.patient.userId,
+        title: `Appointment ${updated.status}`,
+        message: `Your appointment with ${updated.doctor.fullName} on ${new Date(updated.appointmentDate).toLocaleDateString()} is now ${updated.status.toLowerCase()}.`,
+        type: 'APPOINTMENT',
+        category: 'Appointment',
+        relatedModule: 'appointments',
+      }).catch((e) => console.error('Patient status notification error:', e));
     }
+
+    if (data.status && data.status !== existing.status && updated.doctor?.userId) {
+      await NotificationService.createNotification({
+        userId: updated.doctor.userId,
+        title: `Appointment ${updated.status}`,
+        message: `Appointment with ${updated.patient?.fullName || 'Patient'} (${new Date(updated.appointmentDate).toLocaleDateString()} at ${updated.slotTime}) is now ${updated.status.toLowerCase()}.`,
+        type: 'APPOINTMENT',
+        category: 'Appointment',
+        relatedModule: 'appointments',
+      }).catch((e) => console.error('Doctor status notification error:', e));
+    }
+
+    try {
+      const io = getSocketServer();
+      if (io) {
+        const rooms = new Set<string>([`doctor:${updated.doctorId}`, `patient:${updated.patientId}`]);
+        if (updated.doctor?.userId) rooms.add(`user:${updated.doctor.userId}`);
+        if (updated.patient?.userId) rooms.add(`user:${updated.patient.userId}`);
+        io.to(Array.from(rooms)).emit('appointment:updated', {
+          event: 'updated',
+          appointmentId: updated.id,
+          doctorId: updated.doctorId,
+          patientId: updated.patientId,
+          type: updated.type,
+          status: updated.status,
+          appointmentDate: updated.appointmentDate,
+          slotTime: updated.slotTime,
+        });
+      }
+    } catch {}
 
     return updated;
   }

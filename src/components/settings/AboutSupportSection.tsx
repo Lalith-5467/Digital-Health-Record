@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { HelpCircle, FileText, MessageSquare, Check, X, Sparkles, Activity, ShieldAlert, AlertTriangle } from 'lucide-react';
+import { TermsProtocolModal, type LegalTab } from '../auth/TermsProtocolModal';
 
 interface AboutSupportSectionProps {
   onResetPreferences: () => void;
@@ -12,6 +13,7 @@ export const AboutSupportSection: React.FC<AboutSupportSectionProps> = ({
 }) => {
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [termsModalOpen, setTermsModalOpen] = useState(false);
+  const [legalTab, setLegalTab] = useState<LegalTab>('terms');
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [faqModalOpen, setFaqModalOpen] = useState(false);
 
@@ -68,7 +70,10 @@ export const AboutSupportSection: React.FC<AboutSupportSectionProps> = ({
       {/* GLASSMORPHIC HELP CARDS */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <button
-          onClick={() => setTermsModalOpen(true)}
+          onClick={() => {
+            setLegalTab('terms');
+            setTermsModalOpen(true);
+          }}
           className="group p-5 bg-white/60 dark:bg-slate-800/40 backdrop-blur-xl rounded-2xl border border-slate-200/50 dark:border-slate-700/50 hover:border-slate-300 dark:hover:border-slate-600 text-left space-y-3 cursor-pointer shadow-lg shadow-slate-200/20 hover:shadow-xl hover:-translate-y-1 transition-all duration-300"
         >
           <div className="w-10 h-10 rounded-xl bg-indigo-500/10 flex items-center justify-center border border-indigo-500/20 shadow-inner group-hover:scale-110 transition-transform">
@@ -180,22 +185,13 @@ export const AboutSupportSection: React.FC<AboutSupportSectionProps> = ({
         </div>
       )}
 
-      {/* TERMS MODAL */}
-      {termsModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200 font-sans">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl relative text-xs text-slate-900 dark:text-white">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <h3 className="font-extrabold text-slate-900 dark:text-white text-sm">Terms & Privacy Guidelines</h3>
-              <button onClick={() => setTermsModalOpen(false)} className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-900 dark:text-white cursor-pointer"><X className="w-4 h-4" /></button>
-            </div>
-            <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 font-mono text-[11px] leading-relaxed text-slate-700 dark:text-slate-300">
-              <p>• All health records & emergency profiles are stored 100% locally in browser memory.</p>
-              <p className="mt-2">• No patient data is uploaded to external telemetry or third-party servers.</p>
-            </div>
-            <button onClick={() => setTermsModalOpen(false)} className="w-full py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold cursor-pointer border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">Close</button>
-          </div>
-        </div>
-      )}
+      {/* DB-BACKED TERMS, ABDM PROTOCOL & PRIVACY MODAL */}
+      <TermsProtocolModal
+        isOpen={termsModalOpen}
+        portal="patient"
+        initialTab={legalTab}
+        onClose={() => setTermsModalOpen(false)}
+      />
 
       {/* FAQ MODAL */}
       {faqModalOpen && (

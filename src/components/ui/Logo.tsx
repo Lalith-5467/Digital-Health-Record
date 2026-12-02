@@ -6,9 +6,10 @@ interface LogoProps {
   className?: string;
   showBadge?: boolean;
   variant?: 'light' | 'dark' | 'auto';
+  compact?: boolean;
 }
 
-export const Logo: React.FC<LogoProps> = ({ className = '', showBadge = false, variant = 'auto' }) => {
+export const Logo: React.FC<LogoProps> = ({ className = '', showBadge = false, variant = 'auto', compact = false }) => {
   let brandingConfig: any = null;
   try {
     const siteConfig = useSiteConfig();
@@ -44,9 +45,9 @@ export const Logo: React.FC<LogoProps> = ({ className = '', showBadge = false, v
     : null;
 
   return (
-    <div className={`flex items-center gap-2.5 select-none ${className}`}>
+    <div className={`flex items-center ${compact ? 'gap-2' : 'gap-2.5'} select-none ${className}`}>
       <div 
-        className="w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-md shrink-0 overflow-hidden"
+        className={`${compact ? 'w-8 h-8 rounded-lg' : 'w-10 h-10 rounded-xl'} flex items-center justify-center text-white shadow-sm shrink-0 overflow-hidden`}
         style={{ backgroundColor: primaryColor }}
       >
         {fullLogoSrc ? (
@@ -57,13 +58,13 @@ export const Logo: React.FC<LogoProps> = ({ className = '', showBadge = false, v
             onError={() => setImageError(true)}
           />
         ) : (
-          <Activity className="w-6 h-6 stroke-[2.5]" />
+          <Activity className={compact ? 'w-4 h-4 stroke-[2.5]' : 'w-6 h-6 stroke-[2.5]'} />
         )}
       </div>
 
       <div className="flex flex-col text-left">
         <div className="flex items-center gap-1.5">
-          <span className={`font-extrabold text-xl tracking-tight leading-none ${mediTextColor}`}>
+          <span className={`font-extrabold ${compact ? 'text-[17px]' : 'text-xl'} tracking-tight leading-none ${mediTextColor}`}>
             Medi<span style={{ color: primaryColor }}>Care</span>
           </span>
           {showBadge && (
@@ -79,7 +80,7 @@ export const Logo: React.FC<LogoProps> = ({ className = '', showBadge = false, v
             </span>
           )}
         </div>
-        <span className={`text-[10px] font-bold uppercase tracking-wider mt-1 truncate max-w-[200px] ${subtextColor}`}>
+        <span className={`${compact ? 'text-[9px] mt-0.5 max-w-[260px]' : 'text-[10px] mt-1 max-w-[200px]'} font-bold uppercase tracking-wider truncate ${subtextColor}`}>
           {hospitalName}
         </span>
       </div>

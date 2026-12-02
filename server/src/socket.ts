@@ -351,30 +351,21 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
           timestamp: savedMsg?.createdAt?.toISOString() || data.message.timestamp,
         };
 
-        const targetRoom = consultation.roomId || `consultation:${consultation.id}`;
-        // Broadcast message to everyone in the room (both parties)
-        io?.to(targetRoom).emit('call:chat-message', {
-          consultationId: consultation.id,
-          message: outboundMessage,
-        });
-
-        // Also emit to personal rooms to guarantee cross-window reception
-        io?.to(`consultation:${consultation.id}`).emit('call:chat-message', {
-          consultationId: consultation.id,
-          message: outboundMessage,
-        });
+        const targetRoomSet = new Set<string>();
+        targetRoomSet.add(consultation.roomId || `consultation:${consultation.id}`);
+        targetRoomSet.add(`consultation:${consultation.id}`);
         if (consultation.patient.userId) {
-          io?.to(`user:${consultation.patient.userId}`).emit('call:chat-message', {
-            consultationId: consultation.id,
-            message: outboundMessage,
-          });
+          targetRoomSet.add(`user:${consultation.patient.userId}`);
         }
         if (consultation.doctor.userId) {
-          io?.to(`user:${consultation.doctor.userId}`).emit('call:chat-message', {
-            consultationId: consultation.id,
-            message: outboundMessage,
-          });
+          targetRoomSet.add(`user:${consultation.doctor.userId}`);
         }
+
+        // Socket.IO deduplicates sockets present across multiple rooms when passed an array
+        io?.to(Array.from(targetRoomSet)).emit('call:chat-message', {
+          consultationId: consultation.id,
+          message: outboundMessage,
+        });
       } catch (err: any) {
         console.error('Error forwarding call:chat-message:', err);
       }
@@ -495,6 +486,42 @@ export function emitVideoConsultationEvent(payload: VideoConsultationCallEventPa
 
   // Emit event strictly to target rooms
   io.to(Array.from(targetRooms)).emit(payload.event, payload);
+}
+
+export interface VideoConsultationChatEventPayload {
+  consultationId: string;
+  patientUserId?: string | null;
+  doctorUserId?: string | null;
+  roomId?: string | null;
+  message: {
+    id: string;
+    sender: 'Doctor' | 'Patient';
+    senderRole: string;
+    senderName: string;
+    text: string;
+    timestamp: string;
+    createdAt?: string;
+    isRead?: boolean;
+    clientTempId?: string;
+  };
+}
+
+/**
+ * Emit persisted Video Consultation chat message once to authorized participants (deduplicated rooms)
+ */
+export function emitVideoConsultationChatMessage(payload: VideoConsultationChatEventPayload) {
+  if (!io) return;
+
+  const targetRooms = new Set<string>();
+  if (payload.roomId) targetRooms.add(payload.roomId);
+  targetRooms.add(`consultation:${payload.consultationId}`);
+  if (payload.patientUserId) targetRooms.add(`user:${payload.patientUserId}`);
+  if (payload.doctorUserId) targetRooms.add(`user:${payload.doctorUserId}`);
+
+  io.to(Array.from(targetRooms)).emit('call:chat-message', {
+    consultationId: payload.consultationId,
+    message: payload.message,
+  });
 }
 
 

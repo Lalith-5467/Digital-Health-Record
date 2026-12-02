@@ -21,6 +21,7 @@ import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { adminApi, hospitalAuthApi } from '../services/dhrApis';
 import { setAuthToken } from '../services/apiClient';
 import { type HospitalAdminRecord } from '../types/hospital';
+import { TermsProtocolModal, type LegalTab } from '../components/auth/TermsProtocolModal';
 
 interface HospitalAuthPageProps {
   initialMode?: 'login' | 'register';
@@ -58,6 +59,16 @@ export const HospitalAuthPage: React.FC<HospitalAuthPageProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
+  const [agreedTerms, setAgreedTerms] = useState(false);
+  const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
+  const [legalModalTab, setLegalModalTab] = useState<LegalTab>('terms');
+
+  const openLegalModal = (tab: LegalTab, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setLegalModalTab(tab);
+    setIsLegalModalOpen(true);
+  };
 
   // Handle Hospital Login
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -131,6 +142,12 @@ export const HospitalAuthPage: React.FC<HospitalAuthPageProps> = ({
 
     if (!adminEmail.trim()) {
       setErrorMsg('Administrator Email is required');
+      setIsLoading(false);
+      return;
+    }
+
+    if (!agreedTerms) {
+      setErrorMsg('Please accept the Terms of Service & ABDM Healthcare Protocol.');
       setIsLoading(false);
       return;
     }
@@ -441,6 +458,48 @@ export const HospitalAuthPage: React.FC<HospitalAuthPageProps> = ({
                   </div>
                 </div>
 
+                {/* TERMS & ABDM PROTOCOL CONSENT */}
+                <div className="pt-1">
+                  <label className="flex items-start gap-2 cursor-pointer text-xs font-medium text-slate-600 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={agreedTerms}
+                      onChange={(e) => {
+                        setAgreedTerms(e.target.checked);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
+                      className="w-4 h-4 rounded text-[#00a896] focus:ring-[#00a896] border-slate-300 mt-0.5 cursor-pointer"
+                    />
+                    <span className="leading-snug">
+                      I agree to MediCare’s{' '}
+                      <button
+                        type="button"
+                        onClick={(e) => openLegalModal('terms', e)}
+                        className="text-[#00a896] font-bold hover:underline cursor-pointer"
+                      >
+                        Terms of Service
+                      </button>
+                      ,{' '}
+                      <button
+                        type="button"
+                        onClick={(e) => openLegalModal('abdm', e)}
+                        className="text-[#00a896] font-bold hover:underline cursor-pointer"
+                      >
+                        ABDM Healthcare Protocol
+                      </button>{' '}
+                      &amp;{' '}
+                      <button
+                        type="button"
+                        onClick={(e) => openLegalModal('privacy', e)}
+                        className="text-[#00a896] font-bold hover:underline cursor-pointer"
+                      >
+                        Privacy Policy
+                      </button>
+                      .
+                    </span>
+                  </label>
+                </div>
+
                 <div className="pt-2">
                   <button
                     type="submit"
@@ -484,9 +543,33 @@ export const HospitalAuthPage: React.FC<HospitalAuthPageProps> = ({
       </main>
 
       {/* FOOTER */}
-      <footer className="w-full py-4 px-6 text-center text-xs text-slate-400 border-t border-slate-100 dark:border-slate-800/80 bg-white dark:bg-[#0b1120]">
-        MediCare National Health Infrastructure • ABDM Compliant Facility Network
+      <footer className="w-full py-4 px-6 text-center text-xs text-slate-400 border-t border-slate-100 dark:border-slate-800/80 bg-white dark:bg-[#0b1120] space-y-1.5">
+        <div>MediCare National Health Infrastructure • ABDM Compliant Facility Network</div>
+        <div className="flex items-center justify-center gap-4 text-[11px]">
+          <button type="button" onClick={(e) => openLegalModal('terms', e)} className="hover:text-[#00a896] hover:underline cursor-pointer">
+            Terms of Service
+          </button>
+          <span>•</span>
+          <button type="button" onClick={(e) => openLegalModal('abdm', e)} className="hover:text-[#00a896] hover:underline cursor-pointer">
+            ABDM Protocol
+          </button>
+          <span>•</span>
+          <button type="button" onClick={(e) => openLegalModal('privacy', e)} className="hover:text-[#00a896] hover:underline cursor-pointer">
+            Privacy Policy
+          </button>
+        </div>
       </footer>
+
+      <TermsProtocolModal
+        isOpen={isLegalModalOpen}
+        portal="hospital"
+        initialTab={legalModalTab}
+        onClose={() => setIsLegalModalOpen(false)}
+        onAccept={() => {
+          setAgreedTerms(true);
+          setErrorMsg(null);
+        }}
+      />
     </div>
   );
 };

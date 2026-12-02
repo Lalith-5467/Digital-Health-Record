@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Copy, Check, ShieldCheck, Download, UserCheck, RefreshCw } from 'lucide-react';
+import { X, Copy, Check, ShieldCheck, Download, UserCheck, RefreshCw, AlertCircle } from 'lucide-react';
+import QRCode from 'qrcode';
 import { ABDMQRCodeSVG } from '../common/ABDMQRCodeSVG';
 import { healthShareApi } from '../../services/healthShareApi';
 import { useLanguage } from '../../context/LanguageContext';
@@ -32,7 +33,7 @@ export const QRModal: React.FC<QRModalProps> = ({
   // Resolved display name
   const effectiveUserName = userName || 'Patient';
 
-  const fetchSecureToken = async () => {
+  const fetchSecureToken = useCallback(async (regenerate = false) => {
     setIsRefreshing(true);
     setError(null);
     try {
@@ -40,26 +41,55 @@ export const QRModal: React.FC<QRModalProps> = ({
         patientName: effectiveUserName,
         abhaId,
         patientId,
+        regenerate,
       });
       setQrToken(data.token);
       setExpiresAt(new Date(data.expiresAt));
+      window.dispatchEvent(new CustomEvent('health-share:qr-updated', { detail: data }));
     } catch (err: any) {
-      console.warn('Backend QR token generation fallback:', err);
-      // Clean offline fallback token if backend is momentarily unreachable
-      const fallback = `MED-QR-${Math.random().toString(36).substring(2, 6).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-      setQrToken(fallback);
-      setExpiresAt(new Date(Date.now() + 30 * 60 * 1000));
+      console.error('Failed to generate persisted QR token:', err);
+      setQrToken('');
+      setExpiresAt(null);
+      setError(err?.message || t('qr.generation_failed', 'Unable to generate secure QR pass. Please try again.'));
     } finally {
       setIsRefreshing(false);
     }
-  };
+  }, [effectiveUserName, abhaId, patientId, t]);
 
   useEffect(() => {
     if (isOpen) {
       window.dispatchEvent(new CustomEvent('dismiss_access_request_toasts'));
-      fetchSecureToken();
+      fetchSecureToken(false);
     }
-  }, [isOpen]);
+  }, [isOpen, fetchSecureToken]);
+
+  const handleSaveQrPass = async () => {
+    if (!qrToken) return;
+    try {
+      const canvas = document.createElement('canvas');
+      await QRCode.toCanvas(canvas, qrToken, {
+        width: 512,
+        margin: 4,
+        errorCorrectionLevel: 'M',
+        color: {
+          dark: '#0b1329',
+          light: '#ffffff',
+        },
+      });
+      const pngUrl = canvas.toDataURL('image/png');
+      const link = document.createElement('a');
+      link.href = pngUrl;
+      link.download = `medicare-health-qr-${qrToken}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setDownloaded(true);
+      setTimeout(() => setDownloaded(false), 2500);
+    } catch (downloadErr) {
+      console.error('Failed to export QR pass PNG:', downloadErr);
+      setError(t('qr.download_failed', 'Unable to export QR image. Please try copying the token instead.'));
+    }
+  };
 
   useEffect(() => {
     if (!expiresAt) return;
@@ -172,18 +202,34 @@ export const QRModal: React.FC<QRModalProps> = ({
             <div className="absolute bottom-2 left-2 w-4 h-4 border-b-2 border-l-2 border-[#00a896] dark:border-cyan-400 z-30 pointer-events-none" />
             <div className="absolute bottom-2 right-2 w-4 h-4 border-b-2 border-r-2 border-[#00a896] dark:border-cyan-400 z-30 pointer-events-none" />
 
-            {/* SCANNING LASER BEAM */}
-            <motion.div
-              animate={{ y: [-100, 100, -100] }}
-              transition={{ repeat: Infinity, duration: 2.2, ease: 'easeInOut' }}
-              className="absolute left-2 right-2 top-1/2 h-0.5 bg-[#00a896] dark:bg-cyan-400 shadow-[0_0_14px_#00a896] z-20 pointer-events-none opacity-90"
-            />
-
-            {/* REAL ABDM VECTOR QR ENCODING ONLY SECURE TOKEN */}
-            <ABDMQRCodeSVG value={qrToken || abhaId} size={210} />
+            {/* REAL ABDM VECTOR QR ENCODING ONLY PERSISTED SECURE TOKEN */}
+            {error ? (
+              <div className="flex flex-col items-center justify-center gap-3 px-4 text-center">
+                <AlertCircle className="w-8 h-8 text-rose-500" />
+                <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 leading-relaxed">
+                  {error}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => fetchSecureToken(false)}
+                  className="px-3.5 py-1.5 rounded-xl bg-[#00a896] text-white text-xs font-bold cursor-pointer hover:bg-[#00897b] transition-colors"
+                >
+                  {t('common.retry', 'Retry')}
+                </button>
+              </div>
+            ) : qrToken ? (
+              <ABDMQRCodeSVG value={qrToken} size={210} />
+            ) : (
+              <RefreshCw className="w-8 h-8 text-[#00a896] animate-spin" />
+            )}
           </div>
 
-          <div className="text-center mt-[-4px] space-y-1">
+          <div className="text-center mt-[-4px] space-y-1.5">
+            {qrToken && (
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs font-extrabold text-slate-800 dark:text-slate-100 select-all">
+                <span>{qrToken}</span>
+              </div>
+            )}
             <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
               {t('qr.scan_instructions', 'Scan with any ABDM-compliant scanner or hospital desk')}
             </p>
@@ -198,12 +244,15 @@ export const QRModal: React.FC<QRModalProps> = ({
           {/* ACTION BUTTONS */}
           <div className="grid grid-cols-2 gap-3 pt-1">
             <button
+              type="button"
+              disabled={!qrToken || isRefreshing}
               onClick={() => {
-                navigator.clipboard.writeText(abhaId || qrToken);
+                if (!qrToken) return;
+                navigator.clipboard.writeText(qrToken);
                 setCopied(true);
                 setTimeout(() => setCopied(false), 2500);
               }}
-              className="py-3 px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-white font-extrabold text-xs transition-all border border-slate-300 dark:border-slate-700 flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+              className="py-3 px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-white font-extrabold text-xs transition-all border border-slate-300 dark:border-slate-700 flex items-center justify-center gap-2 cursor-pointer shadow-xs disabled:opacity-50"
             >
               {copied ? (
                 <>
@@ -213,17 +262,16 @@ export const QRModal: React.FC<QRModalProps> = ({
               ) : (
                 <>
                   <Copy className="w-4 h-4" />
-                  <span>{t('access.copy_abha', 'Copy ABHA')}</span>
+                  <span>{t('qr.copy_token', 'Copy QR Token')}</span>
                 </>
               )}
             </button>
 
             <button
-              onClick={() => {
-                setDownloaded(true);
-                setTimeout(() => setDownloaded(false), 2500);
-              }}
-              className="py-3 px-4 rounded-2xl bg-[#00a896] hover:bg-[#00897b] text-white font-extrabold text-xs transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
+              type="button"
+              disabled={!qrToken || isRefreshing}
+              onClick={handleSaveQrPass}
+              className="py-3 px-4 rounded-2xl bg-[#00a896] hover:bg-[#00897b] text-white font-extrabold text-xs transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
             >
               {downloaded ? (
                 <>
@@ -241,7 +289,8 @@ export const QRModal: React.FC<QRModalProps> = ({
 
           <div className="pt-2">
             <button
-              onClick={fetchSecureToken}
+              type="button"
+              onClick={() => fetchSecureToken(true)}
               disabled={isRefreshing}
               className="w-full py-2.5 px-4 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-bold text-xs transition-colors border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-2 cursor-pointer"
             >

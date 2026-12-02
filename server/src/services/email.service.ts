@@ -3,23 +3,32 @@ import path from 'path';
 import fs from 'fs';
 import { config } from '../config/env';
 
-const port = Number(config.smtp.port || process.env.SMTP_PORT || 587);
-const isSecure = port === 465;
+const primaryPort = Number(config.smtp.port || process.env.SMTP_PORT || 587);
+const primarySecure = primaryPort === 465;
 
-// Single reusable transporter instance at application/service level with conservative connection pooling
-const transporter: Transporter = nodemailer.createTransport({
-  pool: true,
-  maxConnections: 3,
-  maxMessages: 50,
-  host: config.smtp.host || process.env.SMTP_HOST || 'smtp.gmail.com',
-  port: port,
-  secure: isSecure,
-  requireTLS: !isSecure,
-  auth: {
-    user: config.smtp.user || process.env.SMTP_USER,
-    pass: config.smtp.pass || process.env.SMTP_PASS,
-  },
-});
+const createTransporterInstance = (port: number, secure: boolean): Transporter => {
+  return nodemailer.createTransport({
+    pool: true,
+    maxConnections: 3,
+    maxMessages: 50,
+    host: config.smtp.host || process.env.SMTP_HOST || 'smtp.gmail.com',
+    port: port,
+    secure: secure,
+    requireTLS: !secure,
+    connectionTimeout: 7000,
+    greetingTimeout: 7000,
+    socketTimeout: 9000,
+    auth: {
+      user: config.smtp.user || process.env.SMTP_USER,
+      pass: config.smtp.pass || process.env.SMTP_PASS,
+    },
+  });
+};
+
+// Primary transporter (e.g. 587 with STARTTLS or custom)
+const primaryTransporter: Transporter = createTransporterInstance(primaryPort, primarySecure);
+// Fallback transporter (port 465 with direct SSL/TLS for hosts that block port 587)
+const fallbackTransporter: Transporter = createTransporterInstance(465, true);
 
 export interface RoleTheme {
   primaryGradient: string;
@@ -131,23 +140,30 @@ const ROLE_THEMES: Record<string, RoleTheme> = {
 
 export class EmailService {
   /**
-   * Get the single reusable Nodemailer SMTP transporter
+   * Get the primary Nodemailer SMTP transporter
    */
   static getTransporter(): Transporter {
-    return transporter;
+    return primaryTransporter;
   }
 
   /**
-   * Diagnostic SMTP connection check (run once at startup or on demand, not per request)
+   * Diagnostic SMTP connection check across primary and fallback ports
    */
   static async verifyConnection(): Promise<boolean> {
     try {
-      await transporter.verify();
-      console.log('✓ [EmailService] SMTP transporter connection verified and pooled successfully.');
+      await primaryTransporter.verify();
+      console.log(`✓ [EmailService] Primary SMTP transporter (port ${primaryPort}) verified successfully.`);
       return true;
-    } catch (err: any) {
-      console.error('✗ [EmailService] SMTP verification failed:', err.message || err);
-      return false;
+    } catch (primaryErr: any) {
+      console.warn(`! [EmailService] Primary SMTP (port ${primaryPort}) failed: ${primaryErr.message}. Testing fallback port 465 SSL...`);
+      try {
+        await fallbackTransporter.verify();
+        console.log('✓ [EmailService] Fallback SMTP transporter (port 465 SSL) verified successfully.');
+        return true;
+      } catch (fallbackErr: any) {
+        console.error('✗ [EmailService] Both SMTP transporters failed verification:', fallbackErr.message || fallbackErr);
+        return false;
+      }
     }
   }
 
@@ -165,32 +181,87 @@ export class EmailService {
     const fromAddress = `"${senderName}" <${config.smtp.user}>`;
     const replyToAddress = config.smtp.user;
 
-    const subject = 'MediCare Email Verification Code';
+    const subject = `Your MediCare Verification Code: ${otpCode}`;
 
     // Resolve theme based on role (fallback to patient theme)
     const normalizedRole = (role || '').toLowerCase().trim();
     const theme = ROLE_THEMES[normalizedRole] || ROLE_THEMES.patient;
 
-    // Helper to format clean display name:
-    // If recipientName or email contains full email address (e.g. "test123@gmail.com"), extract username before '@',
-    // strip trailing numbers/special chars if applicable or capitalize nicely (e.g. "test123@gmail.com" -> "Test", "jerom@gmail.com" -> "Jerom")
+    // Format clean, dignified recipient name (strictly NEVER use email address or email username)
     const cleanRawName = (recipientName || '').trim();
-    let nameCandidate = cleanRawName;
+    let displayName = '';
 
-    // Check if recipient entered their email address in the name field or if it has '@'
-    if (!nameCandidate || nameCandidate.includes('@')) {
-      const emailLocalPart = (nameCandidate.includes('@') ? nameCandidate : toEmail).split('@')[0];
-      // Strip numbers or punctuation to extract clean human name (e.g. "lalitha496" -> "Lalitha")
-      const alphaOnly = emailLocalPart.replace(/[^a-zA-Z]/g, '');
-      nameCandidate = alphaOnly.length >= 2 ? alphaOnly : emailLocalPart;
+    // Only accept genuine human/organization names (must not contain '@' and length >= 2)
+    if (cleanRawName && !cleanRawName.includes('@') && cleanRawName.length >= 2) {
+      displayName = cleanRawName
+        .split(/\s+/)
+        .map((word) => {
+          if (!word) return '';
+          const lower = word.toLowerCase();
+          if (lower === 'dr.' || lower === 'dr') return 'Dr.';
+          if (lower === 'mr.' || lower === 'mr') return 'Mr.';
+          if (lower === 'mrs.' || lower === 'mrs') return 'Mrs.';
+          if (lower === 'ms.' || lower === 'ms') return 'Ms.';
+          if (lower === 'prof.' || lower === 'prof') return 'Prof.';
+          return word.charAt(0).toUpperCase() + word.slice(1);
+        })
+        .join(' ');
     }
 
-    // Capitalize first letter cleanly
-    const displayName = nameCandidate 
-      ? nameCandidate.charAt(0).toUpperCase() + nameCandidate.slice(1).toLowerCase() 
-      : 'User';
-
-    const greeting = `Hello ${displayName},`;
+    // Compose prestigious, role-tailored healthcare greeting
+    let greeting = '';
+    if (displayName) {
+      switch (normalizedRole) {
+        case 'doctor':
+          greeting = displayName.toLowerCase().startsWith('dr')
+            ? `Dear ${displayName},`
+            : `Dear Dr. ${displayName},`;
+          break;
+        case 'pharmacist':
+          greeting = displayName.toLowerCase().startsWith('pharmacist')
+            ? `Dear ${displayName},`
+            : `Dear Pharmacist ${displayName},`;
+          break;
+        case 'nurse':
+          greeting = displayName.toLowerCase().startsWith('nurse')
+            ? `Dear ${displayName},`
+            : `Dear Nurse ${displayName},`;
+          break;
+        case 'caregiver':
+          greeting = `Dear Caregiver ${displayName},`;
+          break;
+        case 'insurance':
+          greeting = `Dear ${displayName},`;
+          break;
+        case 'patient':
+        default:
+          greeting = `Dear ${displayName},`;
+          break;
+      }
+    } else {
+      // Professional role-based healthcare fallback (NEVER parse email ID)
+      switch (normalizedRole) {
+        case 'doctor':
+          greeting = 'Dear Doctor,';
+          break;
+        case 'pharmacist':
+          greeting = 'Dear Pharmacist,';
+          break;
+        case 'nurse':
+          greeting = 'Dear Nursing Professional,';
+          break;
+        case 'caregiver':
+          greeting = 'Dear Family Caregiver,';
+          break;
+        case 'insurance':
+          greeting = 'Dear Insurance Partner,';
+          break;
+        case 'patient':
+        default:
+          greeting = 'Dear MediCare Member,';
+          break;
+      }
+    }
 
     const textContent = [
       greeting,
@@ -199,12 +270,14 @@ export class EmailService {
       '',
       otpCode,
       '',
-      'This code expires in 10 minutes.',
+      'This code expires in 5 minutes.',
+      '',
+      'Tip: If you do not see this email in your primary inbox, please check your Spam or Junk folder.',
       '',
       'If you did not request this verification code, you can safely ignore this email.',
       '',
-      'Regards,',
-      'MediCare Team'
+      'Warm regards,',
+      'The MediCare Security Team'
     ].join('\n');
 
     const htmlContent = `
@@ -269,13 +342,25 @@ export class EmailService {
               </div>
 
               <!-- TIME EXPIRY NOTICE -->
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #f8fafc; border-radius: 10px; padding: 10px 14px; margin: 0 0 24px 0; border: 1px solid #e2e8f0;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #f8fafc; border-radius: 10px; padding: 10px 14px; margin: 0 0 16px 0; border: 1px solid #e2e8f0;">
                 <tr>
                   <td width="22" valign="middle" style="font-size: 15px; line-height: 1; padding-right: 8px;">
                     ⏱️
                   </td>
                   <td style="font-size: 13px; line-height: 18px; color: #64748b;">
-                    This code is strictly confidential and expires in <strong style="color: #0f172a;">10 minutes</strong>.
+                    This code is strictly confidential and expires in <strong style="color: #0f172a;">5 minutes</strong>.
+                  </td>
+                </tr>
+              </table>
+
+              <!-- SPAM FOLDER ADVISORY -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color: #f0fdf4; border-radius: 10px; padding: 10px 14px; margin: 0 0 24px 0; border: 1px solid #bbf7d0;">
+                <tr>
+                  <td width="22" valign="middle" style="font-size: 15px; line-height: 1; padding-right: 8px;">
+                    💡
+                  </td>
+                  <td style="font-size: 12px; line-height: 17px; color: #166534;">
+                    <strong>Tip:</strong> If you do not see this email in your primary inbox, please check your <strong>Spam</strong> or <strong>Junk</strong> folder and mark it as <em>"Not Spam"</em>.
                   </td>
                 </tr>
               </table>
@@ -338,21 +423,34 @@ export class EmailService {
       });
     }
 
-    try {
-      const info = await transporter.sendMail({
-        from: fromAddress,
-        to: toEmail,
-        replyTo: replyToAddress,
-        subject: subject,
-        text: textContent,
-        html: htmlContent,
-        attachments: attachments.length > 0 ? attachments : undefined,
-      });
+    const mailOptions = {
+      from: fromAddress,
+      to: toEmail,
+      replyTo: replyToAddress,
+      subject: subject,
+      text: textContent,
+      html: htmlContent,
+      headers: {
+        'X-Priority': '1',
+        'Priority': 'urgent',
+        'Importance': 'high',
+        'X-MSMail-Priority': 'High',
+      },
+      attachments: attachments.length > 0 ? attachments : undefined,
+    };
 
-      console.log(`[EmailService] OTP email sent successfully to ${toEmail}. MessageId: ${info.messageId}`);
-    } catch (error: any) {
-      console.error(`[EmailService] Error sending verification email to ${toEmail}:`, error.message || error);
-      throw new Error(`Failed to send verification email: ${error.message || 'SMTP delivery failed'}`);
+    try {
+      const info = await primaryTransporter.sendMail(mailOptions);
+      console.log(`[EmailService] OTP email sent successfully to ${toEmail} via port ${primaryPort}. MessageId: ${info.messageId}`);
+    } catch (primaryError: any) {
+      console.warn(`[EmailService] Primary SMTP (port ${primaryPort}) failed for ${toEmail}: ${primaryError?.message || primaryError}. Retrying via fallback port 465 SSL...`);
+      try {
+        const info = await fallbackTransporter.sendMail(mailOptions);
+        console.log(`[EmailService] OTP email sent successfully to ${toEmail} via fallback port 465 SSL. MessageId: ${info.messageId}`);
+      } catch (fallbackError: any) {
+        console.error(`[EmailService] All SMTP delivery attempts failed for ${toEmail}:`, fallbackError?.message || fallbackError);
+        throw new Error(`Failed to send verification email: ${fallbackError?.message || 'SMTP delivery failed'}`);
+      }
     }
   }
 }
