@@ -1,9 +1,10 @@
 import { Request, Response, NextFunction } from 'express';
-import { Role } from '@prisma/client';
+import { Prisma, Role } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { AppError } from '../middleware/errorHandler';
 import { AuditService } from '../services/audit.service';
 import { ClinicalService } from '../services/clinical.service';
+import { ClinicalAuthService } from '../services/clinicalAuth.service';
 
 async function resolveNurseId(req: Request): Promise<string> {
   const user = req.user!;
@@ -12,14 +13,40 @@ async function resolveNurseId(req: Request): Promise<string> {
     if (!nurse) throw new AppError('Nurse profile not found', 404);
     return nurse.id;
   }
+
   const explicit =
-    (typeof req.query.nurseId === 'string' && req.query.nurseId) ||
-    (req.body?.nurseId && String(req.body.nurseId)) ||
+    (typeof req.query.nurseId === 'string' && req.query.nurseId.trim()) ||
+    (req.body?.nurseId && String(req.body.nurseId).trim()) ||
     undefined;
-  if (explicit) return explicit;
-  const first = await prisma.nurse.findFirst();
-  if (!first) throw new AppError('No nurse profile found', 404);
-  return first.id;
+
+  if (user.role === Role.ADMIN) {
+    const managedHospitalId = await ClinicalAuthService.resolveManagedHospitalId(user);
+    if (!managedHospitalId) {
+      throw new AppError('Forbidden: Hospital Admin must manage a hospital to access nurse operations', 403);
+    }
+    if (explicit) {
+      const target = await prisma.nurse.findUnique({
+        where: { id: explicit },
+        select: { id: true, hospitalId: true },
+      });
+      if (!target || target.hospitalId !== managedHospitalId) {
+        throw new AppError('Forbidden: Cross-hospital nurse access denied', 403);
+      }
+      return target.id;
+    }
+    const first = await prisma.nurse.findFirst({ where: { hospitalId: managedHospitalId } });
+    if (!first) throw new AppError('No nurse profile found for your hospital', 404);
+    return first.id;
+  }
+
+  if (user.role === Role.SUPER_ADMIN) {
+    if (explicit) return explicit;
+    const first = await prisma.nurse.findFirst();
+    if (!first) throw new AppError('No nurse profile found', 404);
+    return first.id;
+  }
+
+  throw new AppError('Forbidden: Insufficient role for nurse operations', 403);
 }
 
 // ==========================================
@@ -40,6 +67,9 @@ export const getNurseInventory = async (req: Request, res: Response, next: NextF
 
 export const createNurseInventoryItem = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    if (req.user?.isViewOnly) {
+      throw new AppError('Access denied: View-only accounts cannot modify inventory', 403);
+    }
     const nurseId = await resolveNurseId(req);
     const { itemName, category, quantity, minThreshold, unit, expiryDate, notes } = req.body;
     if (!itemName || !String(itemName).trim()) throw new AppError('itemName is required', 400);
@@ -64,6 +94,9 @@ export const createNurseInventoryItem = async (req: Request, res: Response, next
 
 export const updateNurseInventoryItem = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    if (req.user?.isViewOnly) {
+      throw new AppError('Access denied: View-only accounts cannot modify inventory', 403);
+    }
     const nurseId = await resolveNurseId(req);
     const id = String(req.params.id);
     const existing = await prisma.nurseInventoryItem.findFirst({ where: { id, nurseId } });
@@ -90,6 +123,9 @@ export const updateNurseInventoryItem = async (req: Request, res: Response, next
 
 export const deleteNurseInventoryItem = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    if (req.user?.isViewOnly) {
+      throw new AppError('Access denied: View-only accounts cannot delete inventory', 403);
+    }
     const nurseId = await resolveNurseId(req);
     const id = String(req.params.id);
     const existing = await prisma.nurseInventoryItem.findFirst({ where: { id, nurseId } });
@@ -119,6 +155,9 @@ export const getNurseRestockRequests = async (req: Request, res: Response, next:
 
 export const createNurseRestockRequest = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    if (req.user?.isViewOnly) {
+      throw new AppError('Access denied: View-only accounts cannot create restock requests', 403);
+    }
     const nurseId = await resolveNurseId(req);
     const { itemName, quantity, urgency, notes } = req.body;
     if (!itemName || !String(itemName).trim()) throw new AppError('itemName is required', 400);
@@ -150,6 +189,9 @@ export const createNurseRestockRequest = async (req: Request, res: Response, nex
 
 export const updateNurseRestockRequest = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    if (req.user?.isViewOnly) {
+      throw new AppError('Access denied: View-only accounts cannot update restock requests', 403);
+    }
     const nurseId = await resolveNurseId(req);
     const id = String(req.params.id);
     const existing = await prisma.nurseRestockRequest.findFirst({ where: { id, nurseId } });
@@ -170,20 +212,60 @@ export const updateNurseRestockRequest = async (req: Request, res: Response, nex
 };
 
 // ==========================================
-// 3. CLINICAL ALERTS
+// 3. CLINICAL ALERTS (Strictly scoped by role/assignment/hospital)
 // ==========================================
 export const getClinicalAlerts = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const status = typeof req.query.status === 'string' ? req.query.status : undefined;
-    const nurse = req.user!.role === Role.NURSE
-      ? await prisma.nurse.findUnique({ where: { userId: req.user!.id } })
-      : null;
+    const user = req.user!;
+    const where: Prisma.ClinicalAlertWhereInput = {
+      ...(status ? { status } : {}),
+    };
+
+    if (user.role === Role.NURSE) {
+      const nurse = await prisma.nurse.findUnique({
+        where: { userId: user.id },
+        select: { id: true, hospitalId: true },
+      });
+      if (!nurse) {
+        res.status(200).json({ success: true, data: [] });
+        return;
+      }
+      where.OR = nurse.hospitalId
+        ? [
+            { nurseId: nurse.id },
+            {
+              nurseId: null,
+              patient: { hospitalId: nurse.hospitalId },
+            },
+          ]
+        : [
+            { nurseId: nurse.id },
+            {
+              nurseId: null,
+              patient: { careRequests: { some: { nurseId: nurse.id } } },
+            },
+          ];
+    } else if (user.role === Role.DOCTOR) {
+      const doctorAuth = await ClinicalAuthService.getDoctorAuthorizedPatients(user.id);
+      if (!doctorAuth || doctorAuth.allPatientIds.size === 0) {
+        res.status(200).json({ success: true, data: [] });
+        return;
+      }
+      where.patientId = { in: Array.from(doctorAuth.allPatientIds) };
+    } else if (user.role === Role.ADMIN) {
+      const managedHospitalId = await ClinicalAuthService.resolveManagedHospitalId(user);
+      if (!managedHospitalId) {
+        res.status(200).json({ success: true, data: [] });
+        return;
+      }
+      where.patient = { hospitalId: managedHospitalId };
+    } else if (user.role !== Role.SUPER_ADMIN) {
+      throw new AppError('Forbidden: Insufficient role to access clinical alerts', 403);
+    }
 
     const alerts = await prisma.clinicalAlert.findMany({
-      where: {
-        ...(status ? { status } : {}),
-        ...(nurse ? { OR: [{ nurseId: nurse.id }, { nurseId: null }] } : {}),
-      },
+      where,
       include: {
         patient: { include: { user: { select: { phoneNumber: true, abhaId: true } } } },
         nurse: { select: { id: true, fullName: true } },
@@ -203,6 +285,13 @@ export const createClinicalAlert = async (req: Request, res: Response, next: Nex
     if (!patientId || !title || !message) {
       throw new AppError('patientId, title, and message are required', 400);
     }
+
+    await ClinicalAuthService.assertPatientAccess(req.user!, String(patientId), {
+      isWrite: true,
+      caregiverScope: 'careCoordination',
+      healthShareScopes: ['Vitals', 'Medical Records'],
+    });
+
     const nurse = req.user!.role === Role.NURSE
       ? await prisma.nurse.findUnique({ where: { userId: req.user!.id } })
       : null;
@@ -232,12 +321,22 @@ export const updateClinicalAlertStatus = async (req: Request, res: Response, nex
     const { status } = req.body;
     if (!status) throw new AppError('status is required', 400);
 
+    const existing = await prisma.clinicalAlert.findUnique({ where: { id } });
+    if (!existing) throw new AppError('Clinical alert not found', 404);
+
+    await ClinicalAuthService.assertPatientAccess(req.user!, existing.patientId, {
+      isWrite: true,
+      caregiverScope: 'careCoordination',
+      healthShareScopes: ['Vitals', 'Medical Records'],
+    });
+
     const nurse = req.user!.role === Role.NURSE
       ? await prisma.nurse.findUnique({ where: { userId: req.user!.id } })
       : null;
 
-    const existing = await prisma.clinicalAlert.findUnique({ where: { id } });
-    if (!existing) throw new AppError('Clinical alert not found', 404);
+    if (nurse && existing.nurseId && existing.nurseId !== nurse.id) {
+      throw new AppError('Forbidden: Clinical alert is assigned to another nurse', 403);
+    }
 
     const upper = String(status).toUpperCase();
     const updated = await prisma.clinicalAlert.update({
@@ -278,7 +377,8 @@ export const saveCareRequestClinicalNotes = async (req: Request, res: Response, 
     const updated = await ClinicalService.updateCareRequest(
       id,
       { nurseClinicalNotes, checklist, status, etaMinutes },
-      req.user!.id
+      req.user!.id,
+      req.user!.role
     );
     res.status(200).json({ success: true, data: updated });
   } catch (err) {
@@ -295,14 +395,11 @@ export const cancelCareRequest = async (req: Request, res: Response, next: NextF
     });
     if (!existing) throw new AppError('Care request not found', 404);
 
-    if (req.user!.role === Role.PATIENT && existing.patient.userId !== req.user!.id) {
-      throw new AppError('Forbidden: Cannot cancel another patient care request', 403);
-    }
-
     const updated = await ClinicalService.updateCareRequest(
       id,
       { status: 'Cancelled', nurseClinicalNotes: req.body?.reason || existing.nurseClinicalNotes || undefined },
-      req.user!.id
+      req.user!.id,
+      req.user!.role
     );
     res.status(200).json({ success: true, data: updated });
   } catch (err) {

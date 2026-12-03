@@ -2,6 +2,7 @@ import { prisma } from '../config/prisma';
 import { Role } from '@prisma/client';
 import { AppError } from '../middleware/errorHandler';
 import { CaregiverService } from './caregiver.service';
+import { ClinicalAuthService } from './clinicalAuth.service';
 
 export interface CreateMedicineDTO {
   name: string;
@@ -267,8 +268,19 @@ export class MedicineService {
       throw new AppError('Medication record not found', 404);
     }
 
-    // Verify caregiver / user authorization for this patient
-    await CaregiverService.validateCaregiverAccess(userId, role, med.patientId);
+    // Verify authorization for this patient
+    if (role === Role.DOCTOR || role === Role.NURSE) {
+      await ClinicalAuthService.assertPatientAccess(
+        { id: userId, role },
+        med.patientId,
+        { isWrite: true, healthShareScopes: ['Medication History', 'Prescriptions'] }
+      );
+    } else {
+      await CaregiverService.validateCaregiverAccess(userId, role, med.patientId, {
+        requiredScope: 'meds',
+        isWrite: true,
+      });
+    }
 
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const todayStart = new Date();
@@ -379,7 +391,18 @@ export class MedicineService {
   static async updatePatientMedication(id: string, data: any, userId: string, role: Role) {
     const existing = await prisma.patientMedication.findUnique({ where: { id } });
     if (!existing) throw new AppError('Medication record not found', 404);
-    await CaregiverService.validateCaregiverAccess(userId, role, existing.patientId);
+    if (role === Role.DOCTOR || role === Role.NURSE) {
+      await ClinicalAuthService.assertPatientAccess(
+        { id: userId, role },
+        existing.patientId,
+        { isWrite: true, healthShareScopes: ['Medication History', 'Prescriptions'] }
+      );
+    } else {
+      await CaregiverService.validateCaregiverAccess(userId, role, existing.patientId, {
+        requiredScope: 'meds',
+        isWrite: true,
+      });
+    }
 
     return prisma.patientMedication.update({
       where: { id },
@@ -404,7 +427,18 @@ export class MedicineService {
   static async deletePatientMedication(id: string, userId: string, role: Role) {
     const existing = await prisma.patientMedication.findUnique({ where: { id } });
     if (!existing) throw new AppError('Medication record not found', 404);
-    await CaregiverService.validateCaregiverAccess(userId, role, existing.patientId);
+    if (role === Role.DOCTOR || role === Role.NURSE) {
+      await ClinicalAuthService.assertPatientAccess(
+        { id: userId, role },
+        existing.patientId,
+        { isWrite: true, healthShareScopes: ['Medication History', 'Prescriptions'] }
+      );
+    } else {
+      await CaregiverService.validateCaregiverAccess(userId, role, existing.patientId, {
+        requiredScope: 'meds',
+        isWrite: true,
+      });
+    }
 
     return prisma.patientMedication.delete({
       where: { id },

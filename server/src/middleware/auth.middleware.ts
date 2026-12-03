@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { Role } from '@prisma/client';
+import { ApprovalStatus, Role } from '@prisma/client';
 import { config } from '../config/env';
 import { prisma } from '../config/prisma';
 
@@ -59,6 +59,9 @@ export async function verifySessionToken(token: string) {
       abhaId: true,
       phoneNumber: true,
       isActive: true,
+      emailVerified: true,
+      approvalStatus: true,
+      createdAt: true,
       isOriginalSuperAdmin: true,
       isViewOnly: true,
       managedHospitals: {
@@ -74,6 +77,23 @@ export async function verifySessionToken(token: string) {
   if (!user || !user.isActive) {
     const err = new Error('User no longer exists or account is inactive.');
     (err as any).statusCode = 401;
+    throw err;
+  }
+
+  if (user.approvalStatus !== ApprovalStatus.APPROVED) {
+    const err = new Error('Account access requires administrator approval or has been suspended.');
+    (err as any).statusCode = 403;
+    throw err;
+  }
+
+  const isEmailVerifiedOrGrandfathered = Boolean(
+    user.emailVerified ||
+    (user.createdAt < config.legacyEmailVerificationCutoff &&
+      user.approvalStatus === ApprovalStatus.APPROVED)
+  );
+  if (!isEmailVerifiedOrGrandfathered) {
+    const err = new Error('Email address verification via OTP is required.');
+    (err as any).statusCode = 403;
     throw err;
   }
 
@@ -162,7 +182,8 @@ export const authenticate = async (
 };
 
 /**
- * Authenticates access to uploaded PHI files via Authorization header or ?token= query parameter.
+ * Authenticates access to uploaded PHI files strictly via Authorization Bearer header.
+ * Query-string ?token= parameters are explicitly rejected to prevent JWT leakage.
  */
 export const authenticateUpload = async (
   req: Request,
@@ -171,15 +192,14 @@ export const authenticateUpload = async (
 ): Promise<void> => {
   try {
     const authHeader = req.headers.authorization;
-    const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
     const token = authHeader?.startsWith('Bearer ')
       ? authHeader.split(' ')[1]?.trim()
-      : queryToken;
+      : '';
 
     if (!token) {
       res.status(401).json({
         success: false,
-        message: 'Authentication required to access uploaded files.',
+        message: 'Authentication Bearer header required to access uploaded files.',
       });
       return;
     }

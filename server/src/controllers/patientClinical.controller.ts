@@ -3,10 +3,19 @@ import { Role } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { AppError } from '../middleware/errorHandler';
 import { AuditService } from '../services/audit.service';
-import { CaregiverService } from '../services/caregiver.service';
+import { ClinicalAuthService, type PatientAccessOptions } from '../services/clinicalAuth.service';
 
-async function resolvePatientId(req: Request): Promise<string> {
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+async function resolvePatientId(
+  req: Request,
+  options: PatientAccessOptions = {
+    healthShareScopes: ['Medical Records', 'Basic Information'],
+    caregiverScope: 'healthRecords',
+  }
+): Promise<string> {
   const user = req.user!;
+  const isMutating = MUTATING_METHODS.has(req.method.toUpperCase());
   const requestedPatientId =
     (typeof req.query.patientId === 'string' && req.query.patientId) ||
     (req.body && typeof req.body.patientId === 'string' && req.body.patientId) ||
@@ -21,15 +30,21 @@ async function resolvePatientId(req: Request): Promise<string> {
     return patient.id;
   }
 
-  if (user.role === Role.CAREGIVER) {
-    if (!requestedPatientId) throw new AppError('patientId is required for caregiver access', 400);
-    await CaregiverService.validateCaregiverAccess(user.id, user.role, requestedPatientId);
+  if (
+    user.role === Role.CAREGIVER ||
+    user.role === Role.DOCTOR ||
+    user.role === Role.NURSE ||
+    user.role === Role.ADMIN ||
+    user.role === Role.SUPER_ADMIN
+  ) {
+    if (!requestedPatientId) {
+      throw new AppError('patientId is required for non-patient roles', 400);
+    }
+    await ClinicalAuthService.assertPatientAccess(user, requestedPatientId, {
+      ...options,
+      isWrite: options.isWrite ?? isMutating,
+    });
     return requestedPatientId;
-  }
-
-  if (user.role === Role.DOCTOR || user.role === Role.NURSE || user.role === Role.ADMIN || user.role === Role.SUPER_ADMIN) {
-    if (requestedPatientId) return requestedPatientId;
-    throw new AppError('patientId is required for non-patient roles', 400);
   }
 
   throw new AppError('Forbidden: Insufficient role to access patient clinical records', 403);
@@ -203,12 +218,22 @@ export const deleteSurgery = async (req: Request, res: Response, next: NextFunct
   }
 };
 
+const WELLNESS_OPTS: PatientAccessOptions = {
+  healthShareScopes: ['Vitals', 'Medical Records', 'Basic Information'],
+  caregiverScope: 'vitals',
+};
+
+const EMERGENCY_OPTS: PatientAccessOptions = {
+  healthShareScopes: ['Basic Information', 'Medical Records'],
+  caregiverScope: 'careCoordination',
+};
+
 // ==========================================
 // WELLNESS LOGS (patient_wellness_logs)
 // ==========================================
 export const getWellnessLogs = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, WELLNESS_OPTS);
     const data = await prisma.patientWellnessLog.findMany({
       where: { patientId },
       orderBy: { logDate: 'desc' },
@@ -222,7 +247,7 @@ export const getWellnessLogs = async (req: Request, res: Response, next: NextFun
 
 export const createWellnessLog = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, WELLNESS_OPTS);
     const { sleepHours, steps, exerciseMinutes, hydrationLiters, stressLevel, notes, logDate } = req.body;
     const created = await prisma.patientWellnessLog.create({
       data: {
@@ -247,7 +272,7 @@ export const createWellnessLog = async (req: Request, res: Response, next: NextF
 // ==========================================
 export const getEmergencyContacts = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, EMERGENCY_OPTS);
     const data = await prisma.emergencyContact.findMany({
       where: { patientId, isActive: true },
       orderBy: { createdAt: 'asc' },
@@ -260,7 +285,7 @@ export const getEmergencyContacts = async (req: Request, res: Response, next: Ne
 
 export const createEmergencyContact = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, EMERGENCY_OPTS);
     const { name, relationship, relation, phone, priority } = req.body;
     if (!name || !phone) throw new AppError('Contact name and phone are required', 400);
 
@@ -281,7 +306,7 @@ export const createEmergencyContact = async (req: Request, res: Response, next: 
 
 export const updateEmergencyContact = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, EMERGENCY_OPTS);
     const existing = await prisma.emergencyContact.findFirst({
       where: { id: String(req.params.id), patientId },
     });
@@ -306,7 +331,7 @@ export const updateEmergencyContact = async (req: Request, res: Response, next: 
 
 export const deleteEmergencyContact = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, EMERGENCY_OPTS);
     const existing = await prisma.emergencyContact.findFirst({
       where: { id: String(req.params.id), patientId },
     });
@@ -320,7 +345,7 @@ export const deleteEmergencyContact = async (req: Request, res: Response, next: 
 
 export const getSosAlerts = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, EMERGENCY_OPTS);
     const data = await prisma.sosAlert.findMany({
       where: { patientId },
       orderBy: { triggeredAt: 'desc' },
@@ -334,7 +359,7 @@ export const getSosAlerts = async (req: Request, res: Response, next: NextFuncti
 
 export const triggerSosAlert = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, EMERGENCY_OPTS);
     const { eventType, latitude, longitude, locationLabel, notes } = req.body;
 
     const contacts = await prisma.emergencyContact.findMany({
@@ -390,7 +415,7 @@ export const triggerSosAlert = async (req: Request, res: Response, next: NextFun
 
 export const resolveSosAlert = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, EMERGENCY_OPTS);
     const existing = await prisma.sosAlert.findFirst({
       where: { id: String(req.params.id), patientId },
     });
@@ -411,7 +436,7 @@ export const resolveSosAlert = async (req: Request, res: Response, next: NextFun
 // ==========================================
 export const getHealthGoals = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, EMERGENCY_OPTS);
     const data = await prisma.healthGoal.findMany({
       where: { patientId },
       orderBy: { createdAt: 'desc' },
@@ -424,7 +449,7 @@ export const getHealthGoals = async (req: Request, res: Response, next: NextFunc
 
 export const createHealthGoal = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, EMERGENCY_OPTS);
     const { title, category, targetValue, target, currentValue, current, unit, startDate, endDate } = req.body;
     if (!title) throw new AppError('Goal title is required', 400);
 
@@ -448,7 +473,7 @@ export const createHealthGoal = async (req: Request, res: Response, next: NextFu
 
 export const updateHealthGoal = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, EMERGENCY_OPTS);
     const existing = await prisma.healthGoal.findFirst({
       where: { id: String(req.params.id), patientId },
     });
@@ -474,7 +499,7 @@ export const updateHealthGoal = async (req: Request, res: Response, next: NextFu
 
 export const deleteHealthGoal = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, EMERGENCY_OPTS);
     const existing = await prisma.healthGoal.findFirst({
       where: { id: String(req.params.id), patientId },
     });

@@ -6,6 +6,7 @@ import { PatientAccessRequestsModal } from './PatientAccessRequestsModal';
 import { ABDMQRCodeSVG } from '../common/ABDMQRCodeSVG';
 import { useLanguage } from '../../context/LanguageContext';
 import { healthShareApi } from '../../services/healthShareApi';
+import { getAuthToken, parseJwtRole } from '../../services/apiClient';
 import { socketService } from '../../services/socketService';
 
 interface HealthAccessCardProps {
@@ -28,9 +29,17 @@ export const HealthAccessCard: React.FC<HealthAccessCardProps> = ({
   const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
   const [activeQrToken, setActiveQrToken] = useState<string>('');
 
+  const hasPatientShareScope = () => {
+    const token = getAuthToken();
+    if (!token) return false;
+    const role = parseJwtRole(token);
+    return role === 'PATIENT' || role === 'ADMIN' || role === 'SUPER_ADMIN' || role === 'CAREGIVER';
+  };
+
   useEffect(() => {
     let active = true;
     const syncActiveToken = async () => {
+      if (!hasPatientShareScope()) return;
       try {
         const data = await healthShareApi.generateQRToken(30, {
           abhaId,
@@ -59,6 +68,7 @@ export const HealthAccessCard: React.FC<HealthAccessCardProps> = ({
 
   useEffect(() => {
     const fetchPendingCount = async () => {
+      if (!hasPatientShareScope()) return;
       try {
         const reqs = await healthShareApi.getPatientRequests();
         const pending = Array.isArray(reqs) ? reqs.filter((r: any) => r.status === 'PENDING').length : 0;

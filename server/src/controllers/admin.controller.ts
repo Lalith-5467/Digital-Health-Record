@@ -3,7 +3,7 @@ import { Role } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { AdminService } from '../services/admin.service';
 import { NotificationService } from '../services/notification.service';
-import { statusUpdateSchema, roleUpdateSchema } from '../utils/validators';
+import { approvalUpdateSchema, statusUpdateSchema, roleUpdateSchema } from '../utils/validators';
 
 export const getUsersController = async (
   req: Request,
@@ -70,6 +70,38 @@ export const updateUserStatusController = async (
     res.status(200).json({
       success: true,
       message: `User account status updated to ${data.status}`,
+      data,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateUserApprovalController = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+    const { approvalStatus, reason } = approvalUpdateSchema.parse(req.body);
+    const data = await AdminService.updateUserApprovalStatus(
+      id,
+      approvalStatus,
+      reason,
+      req.user!.id,
+      req.ip,
+      req.user!.role,
+      req.user?.isOriginalSuperAdmin,
+      req.user?.isViewOnly,
+      req.user?.isHospitalAdmin,
+      req.user?.managedHospitalId,
+      req.user?.managedHospitalName
+    );
+
+    res.status(200).json({
+      success: true,
+      message: `User approval status updated to ${data.approvalStatus}`,
       data,
     });
   } catch (error) {

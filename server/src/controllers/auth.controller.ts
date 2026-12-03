@@ -14,7 +14,9 @@ export const registerController = async (
     );
     res.status(201).json({
       success: true,
-      message: 'User registered successfully',
+      message: result.requiresApproval
+        ? 'Registration completed and submitted for administrator approval.'
+        : 'User registered successfully',
       data: result,
     });
   } catch (error) {
@@ -214,7 +216,8 @@ export const changePasswordController = async (
       req.user!.id,
       currentPassword,
       newPassword,
-      req.ip
+      req.ip,
+      req.user?.jti
     );
     res.status(200).json(result);
   } catch (error) {

@@ -30,6 +30,7 @@ import {
   getSavedHealthNotes,
   createSavedHealthNote,
   deleteSavedHealthNote,
+  respondToAiQuery,
 } from '../controllers/patientExtended.controller';
 
 const router = Router();
@@ -84,6 +85,7 @@ router.put('/diet-assessment', saveDietAssessment);
 router.get('/ai/conversations', getAiConversations);
 router.post('/ai/conversations', createAiConversation);
 router.post('/ai/conversations/:id/messages', postAiMessage);
+router.post('/ai/respond', respondToAiQuery);
 router.delete('/ai/conversations/:id', deleteAiConversation);
 router.get('/ai/notes', getSavedHealthNotes);
 router.post('/ai/notes', createSavedHealthNote);

@@ -7,6 +7,12 @@ export interface ChatMessage {
   savedToNotes?: boolean;
   suggestedQuestions?: string[];
   isEmergencyAlert?: boolean;
+  attachedRecord?: {
+    id: string;
+    title: string;
+    type: string;
+    recordDate?: string;
+  } | null;
 }
 
 export interface ChatConversation {
@@ -142,145 +148,192 @@ export const DEFAULT_AI_SETTINGS: AIAssistantSettingsState = {
   saveHistory: true
 };
 
-// MULTI-STYLE & MULTI-LINGUAL RESPONSE ENGINE
+// MULTI-STYLE & MULTI-LINGUAL CLIENT FALLBACK ENGINE
 export const generateDemoAIResponse = (
   userQuery: string,
   style: 'Simple' | 'Detailed' | 'Professional' = 'Simple',
   language: 'English' | 'Tamil' | 'Hindi' = 'English'
 ): { content: string; questions: string[]; isEmergency: boolean } => {
-  const queryLower = userQuery.toLowerCase();
+  const queryLower = userQuery.toLowerCase().trim();
 
   // 1. Check Emergency First
   const isEmergency = EMERGENCY_KEYWORDS.some((kw) => queryLower.includes(kw));
   if (isEmergency) {
-    let content = `🚨 **Potential Emergency Detected**: Your message contains keywords associated with severe medical conditions (such as chest pain or severe breathing difficulty). If you or someone around you is experiencing a medical emergency, please click below immediately to access **SOS & Emergency** or contact **108 Ambulance**.`;
+    let content =
+      '**Urgent Emergency Guidance**\n\nYour message contains symptoms that may require immediate medical care (such as chest pain or difficulty breathing). Please open **SOS & Emergency** or contact **108 Ambulance** immediately.';
     if (language === 'Tamil') {
-      content = `🚨 **அவசர நிலை எச்சரிக்கை**: உங்கள் செய்தியில் தீவிர மருத்துவ அறிகுறிகள் (நெஞ்சு வலி அல்லது மூச்சுத்திணறல்) கண்டறியப்பட்டுள்ளன. உடனடியாக 108 ஆம்புலன்ஸ் அல்லது SOS அவசர சேவையை தொடர்பு கொள்ளவும்.`;
+      content =
+        '**அவசர நிலை எச்சரிக்கை**: உங்கள் செய்தியில் தீவிர மருத்துவ அறிகுறிகள் (நெஞ்சு வலி அல்லது மூச்சுத்திணறல்) கண்டறியப்பட்டுள்ளன. உடனடியாக 108 ஆம்புலன்ஸ் அல்லது SOS அவசர சேவையை தொடர்பு கொள்ளவும்.';
     } else if (language === 'Hindi') {
-      content = `🚨 **आपातकालीन चेतावनी**: आपके संदेश में गंभीर चिकित्सा लक्षण (जैसे सीने में दर्द या सांस लेने में तकलीफ) पाए गए हैं। कृपया तुरंत 108 एम्बुलेंस या SOS आपातकालीन सेवा संपर्क करें।`;
+      content =
+        '**आपातकालीन चेतावनी**: आपके संदेश में गंभीर चिकित्सा लक्षण (जैसे सीने में दर्द या सांस लेने में तकलीफ) पाए गए हैं। कृपया तुरंत 108 एम्बुलेंस या SOS आपातकालीन सेवा से संपर्क करें।';
     }
     return {
       content,
-      questions: language === 'Tamil' ? ['SOS அவசரம்', '108 ஆம்புலன்ஸ்', 'அருகிலுள்ள மருத்துவமனை'] : language === 'Hindi' ? ['SOS आपातकाल', '108 एम्बुलेंस', 'पास के अस्पताल'] : ['Open SOS & Emergency', 'Call 108 Ambulance', 'Find Nearby Emergency Hospitals'],
-      isEmergency: true
+      questions:
+        language === 'Tamil'
+          ? ['SOS அவசரம்', '108 ஆம்புலன்ஸ்', 'அருகிலுள்ள மருத்துவமனை']
+          : language === 'Hindi'
+          ? ['SOS आपातकाल', '108 एम्बुलेंस', 'पास के अस्पताल']
+          : ['Open SOS & Emergency', 'Find Nearby Emergency Hospitals'],
+      isEmergency: true,
     };
   }
 
-  // 2. Medication Reminder specific prompt
-  if (queryLower.includes('set medication reminder') || queryLower.includes('set reminder') || queryLower.includes('pill alarm') || queryLower.includes('நினைவூட்டல்')) {
+  // 2. Greetings
+  if (/^(hi|hello|hey|good morning|good afternoon|good evening|namaste|vanakkam|help)[!.\s]*$/i.test(queryLower)) {
+    let content =
+      '**Hello — How Can I Help Today?**\n\n- **Medical Terms & Lab Values:** Ask what any report term such as *HbA1c*, *Creatinine*, *LDL*, or *ECG* means.\n- **Doctor Visit Prep:** Build a structured question checklist before your consultation.\n- **Medicines & Records:** Attach a medical record below or review your active schedule.';
+    if (language === 'Tamil') {
+      content =
+        '**வணக்கம் — இன்று எவ்வாறு உதவலாம்?**\n\nமருத்துவ வார்த்தைகள், மருந்து அட்டவணை, பரிசோதனை முடிவுகள் மற்றும் மருத்துவர் சந்திப்பு தயாரிப்புகளில் நான் வழிகாட்ட தயாராக உள்ளேன்.';
+    } else if (language === 'Hindi') {
+      content =
+        '**नमस्ते — आज मैं आपकी किस प्रकार सहायता कर सकता हूँ?**\n\nआप मुझसे मेडिकल शब्दों का अर्थ, जांच रिपोर्ट, दवाइयों की समय-सारिणी और डॉक्टर विज़िट की तैयारी के बारे में पूछ सकते हैं।';
+    }
+    return {
+      content,
+      questions: ['Check my Health Snapshot', 'Prepare for Doctor Visit', 'Explain HbA1c to me', 'Tell me about my active medicines'],
+      isEmergency: false,
+    };
+  }
+
+  // 3. Medication Reminder / Medicines prompt
+  if (
+    queryLower.includes('medicine') ||
+    queryLower.includes('medication') ||
+    queryLower.includes('set reminder') ||
+    queryLower.includes('pill') ||
+    queryLower.includes('நினைவூட்டல்')
+  ) {
     let content = '';
     if (style === 'Simple') {
-      content = `⏰ **Medication Reminder Setup**: To set a daily reminder for your prescription (e.g. Metformin 500mg or Amlodipine 5mg), navigate to the **Medicines** or **Reminders** tab. You can configure exact dosage times and push notification alerts.`;
+      content =
+        '**Medications & Reminder Setup**\n\n- Check the **Medicines** or **Reminders** section to view scheduled doses, mark doses taken, and configure time alerts.\n- Always follow food instructions (*Before Food* / *After Food*) listed on your prescription.';
     } else if (style === 'Detailed') {
-      content = `⏰ **Medication Reminder Setup & Adherence Guide**:\n\n1. **Configuring Reminders**: Go to the **Medicines** module to select your active drugs (Amlodipine 5mg, Metformin) and set daily dose times (e.g., 08:00 AM & 08:00 PM).\n2. **Push Notifications**: Enable mobile push & SMS alerts so you never miss a dose.\n3. **Missed Dose Protocol**: If a dose is missed by >4 hours, take it as soon as remembered unless it is almost time for the next scheduled dose. Never double dose.`;
+      content =
+        '**Medication Schedule & Adherence Guide**\n\n1. **Configure Dose Times:** Open **Medicines** or **Reminders** to manage exact morning, afternoon, or evening schedules.\n2. **Missed Dose Safety:** Take a missed dose as soon as remembered unless it is nearly time for your next scheduled dose. Never take two doses together unless directed by a clinician.\n3. **Prescription Sync:** Active confirmed prescriptions appear automatically in your patient medication tracker.';
     } else {
-      content = `📋 **CLINICAL MEDICATION ADHERENCE PROTOCOL**\n\n• **Module Integration**: Active patient records indicate 3 scheduled therapies (Amlodipine 5mg QD, Metformin 500mg BID).\n• **Administration Guidelines**: Ensure consistent post-prandial administration. Configure automated push triggers under the **Reminders** portal.\n• **Safety Alert**: Pharmacokinetic doubling must be strictly avoided during missed dose recovery window.`;
+      content =
+        '**Clinical Medication Adherence Protocol**\n\n- **Regimen Verification:** Cross-check active therapies and due reminders in the patient medication module.\n- **Administration Safety:** Maintain consistent dosing intervals and avoid double-dosing after late recognition.\n- **Clinician Oversight:** Consult your prescribing physician before modifying or discontinuing maintenance drugs.';
     }
 
     if (language === 'Tamil') {
-      content = `⏰ **மருந்து நினைவூட்டல் அமைப்பு**: உங்கள் மருந்துகளுக்கான தினசரி நினைவூட்டலை அமைக்க **Medicines** அல்லது **Reminders** பகுதிக்கு செல்லவும். இதில் மருந்து எடுக்கும் நேரம் மற்றும் அறிவிப்புகளை எளிதாக அமைக்கலாம்.`;
+      content =
+        '**மருந்து நினைவூட்டல் அமைப்பு**: உங்கள் மருந்துகளுக்கான தினசரி நினைவூட்டலை அமைக்க **Medicines** அல்லது **Reminders** பகுதிக்கு செல்லவும்.';
     } else if (language === 'Hindi') {
-      content = `⏰ **दवा रिमाइंडर्स सेटिंग**: अपनी निर्धारित दवाइयों के लिए दैनिक रिमाइंडर सेट करने के लिए **Medicines** या **Reminders** अनुभाग में जाएं। आप खुराक का समय और नोटिफिकेशन सेट कर सकते हैं।`;
+      content =
+        '**दवा रिमाइंडर्स सेटिंग**: अपनी दवाइयों के लिए दैनिक रिमाइंडर सेट करने हेतु **Medicines** या **Reminders** अनुभाग में जाएं।';
     }
 
     return {
       content,
-      questions: language === 'Tamil' ? ['மருந்துகள் பகுதி', 'நினைவூட்டல்கள் பகுதி', 'மருந்து ஆலோசனை'] : language === 'Hindi' ? ['दवाइयां अनुभाग', 'रिमाइंडर्स अनुभाग', 'फार्मासिस्ट सलाह'] : ['View Medicines module', 'View Reminders module', 'What to do if I miss a dose?'],
-      isEmergency: false
+      questions: ['Check my Health Snapshot', 'Prepare for Doctor Visit', 'What to do if I miss a dose?'],
+      isEmergency: false,
     };
   }
 
-  // 3. Headache / Migraine Queries
+  // 4. Explain Medical Term prompt / Term questions
+  if (queryLower.includes('explain') || queryLower.includes('medical term') || queryLower.includes('hba1c') || queryLower.includes('hypertension') || queryLower.includes('ecg') || queryLower.includes('lipid')) {
+    const content =
+      '**Medical Term & Report Explainer**\n\nShare any term from your report (such as **HbA1c**, **Lipid Panel**, **Creatinine / eGFR**, **TSH**, **CBC**, **ECG**, or **Hypertension**) or use the Medical Term Dictionary to view reference ranges and plain-language summaries.';
+    return {
+      content,
+      questions: ['Explain HbA1c to me', 'Explain Hypertension to me', 'Check my Health Snapshot'],
+      isEmergency: false,
+    };
+  }
+
+  // 5. Doctor visit prep
+  if (queryLower.includes('prepare') || queryLower.includes('doctor visit') || queryLower.includes('appointment')) {
+    const content =
+      '**Doctor Visit Preparation Checklist**\n\n- Review your current symptoms, onset dates, and home vitals log.\n- Bring your active medication list, allergies, and recent lab reports.\n- Ask: *Which follow-up tests do I need, and are any current doses due for adjustment?*';
+    return {
+      content,
+      questions: ['Check my Health Snapshot', 'Tell me about my active medicines'],
+      isEmergency: false,
+    };
+  }
+
+  // 6. Headache / Migraine Queries
   if (queryLower.includes('headache') || queryLower.includes('migraine')) {
     let content = '';
     if (style === 'Simple') {
-      content = `💡 **Headache Relief**: Headaches are commonly caused by dehydration, stress, lack of sleep, or eye strain.\n\n• Rest in a quiet, dark room.\n• Drink 1-2 glasses of water.\n• Apply a cool compress to your forehead.\n• If severe or accompanied by fever/stiff neck, consult a doctor immediately.`;
+      content =
+        '**Headache Relief & Triage**\n\n- Rest in a quiet, dimly lit room.\n- Drink 1-2 glasses of water and apply a cool compress.\n- Seek urgent medical care if severe, sudden-onset ("thunderclap"), or accompanied by fever, stiff neck, or vision changes.';
     } else if (style === 'Detailed') {
-      content = `💡 **Comprehensive Headache Breakdown & Care Guide**:\n\n🔍 **Possible Causes**: Dehydration, muscle tension in neck/shoulders, caffeine withdrawal, prolonged screen time, or emotional stress.\n\n🏠 **Actionable Home Steps**:\n1. **Hydration**: Drink 500ml of room-temperature water immediately.\n2. **Environment**: Dim screen lights and step into a cool, ventilated space.\n3. **Relaxation**: Apply a warm or cool compress for 15 minutes.\n\n⚠️ **When to Seek Immediate Care**: Sudden onset "thunderclap" headache, vision changes, slurred speech, or persistent vomiting.`;
+      content =
+        '**Comprehensive Headache Guide**\n\n- **Common Triggers:** Dehydration, neck/shoulder tension, sleep disruption, caffeine changes, or prolonged screen exposure.\n- **Home Care Steps:** Hydrate steadily, reduce bright light/screen glare, and record blood pressure if headaches recur.\n- **Red Flags:** Sudden intense pain, neurological weakness, slurred speech, fever, or persistent vomiting requires prompt ER evaluation.';
     } else {
-      content = `🩺 **CLINICAL EVALUATION & CEPHALALGIA TRIAGE PROTOCOL**\n\n• **Etiology Breakdown**: Tension-type headache vs Vascular Migraine vs Secondary Hypertension Cephalalgia.\n• **Diagnostic Differential**: Evaluate for dehydration osmolarity, cervical muscular hypertonia, or ocular strain.\n• **Pharmacotherapy Note**: First-line analgesics (e.g. Paracetamol 500mg) should be administered only under physician oversight.\n• **Red Flag Criteria**: Sudden onset thunderclap presentation or focal neurological deficit requires urgent ER evaluation.`;
+      content =
+        '**Clinical Cephalalgia Evaluation Notes**\n\n- **Differential Considerations:** Tension-type cephalalgia, migraine without/with aura, or secondary blood pressure elevation.\n- **Escalation Criteria:** Acute thunderclap onset or focal neurological findings require urgent neuroimaging evaluation.';
     }
 
     if (language === 'Tamil') {
-      content = `தலைவலி பொதுவாக நீர்ச்சத்து குறைபாடு, மனஅழுத்தம், தூக்கமின்மை அல்லது கண்கள் சோர்வடைவதால் ஏற்படலாம். அமைதியான இருண்ட அறையில் ஓய்வெடுத்து 1-2 டம்ளர் தண்ணீர் குடிக்கவும். தலைவலி தீவிரமாக இருந்தால் மருத்துவரை அணுகவும்.`;
+      content =
+        'தலைவலி பொதுவாக நீர்ச்சத்து குறைபாடு, மனஅழுத்தம், தூக்கமின்மை அல்லது கண்கள் சோர்வடைவதால் ஏற்படலாம். அமைதியான அறையில் ஓய்வெடுத்து தண்ணீர் குடிக்கவும். தீவிரமாக இருந்தால் மருத்துவரை அணுகவும்.';
     } else if (language === 'Hindi') {
-      content = `सिरदर्द आमतौर पर डिहाइड्रेशन, तनाव, नींद की कमी या आंखों के तनाव के कारण हो सकता है। शांत कमरे में आराम करें और पर्याप्त पानी पिएं। यदि सिरदर्द गंभीर है, तो कृपया डॉक्टर से सलाह लें।`;
+      content =
+        'सिरदर्द आमतौर पर डिहाइड्रेशन, तनाव, नींद की कमी या आंखों के तनाव से हो सकता है। शांत कमरे में आराम करें और पर्याप्त पानी पिएं। गंभीर लक्षण होने पर डॉक्टर से सलाह लें।';
     }
 
     return {
       content,
-      questions: language === 'Tamil' ? ['மருத்துவர் தயாரிப்பு', 'நீர்ச்சத்து குறிப்புகள்', 'எனது மருந்துகள்'] : language === 'Hindi' ? ['डॉक्टर तैयारी', 'हाइड्रेशन टिप्स', 'मेरी दवाइयां'] : ['How can I prepare for my doctor visit?', 'What hydration tips can help?', 'Check my active medicines'],
-      isEmergency: false
+      questions: ['Prepare for Doctor Visit', 'Check my Health Snapshot', 'Tell me about my active medicines'],
+      isEmergency: false,
     };
   }
 
-  // 4. Fever / Cold Queries
+  // 7. Fever / Cold Queries
   if (queryLower.includes('fever') || queryLower.includes('temperature') || queryLower.includes('cold')) {
-    let content = '';
-    if (style === 'Simple') {
-      content = `🌡 **Fever Guidance**: A fever is a sign your immune system is fighting an infection.\n\n• Rest and stay hydrated with water and warm fluids.\n• Monitor your temperature with a thermometer.\n• Seek medical care if temperature exceeds 102°F (38.8°C) or lasts over 3 days.`;
-    } else if (style === 'Detailed') {
-      content = `🌡 **Detailed Fever & Infection Recovery Plan**:\n\n🔍 **Physiological Mechanism**: Fever (pyrexia) occurs when immune pyrogens reset the body thermostat to inhibit viral/bacterial replication.\n\n🏠 **Care Steps**:\n1. **Fluid Intake**: Drink 2.5-3L of water, electrolyte solution, or warm broths.\n2. **Tepid Sponge**: Wipe arms and forehead with warm water if body temp exceeds 101°F.\n3. **Monitoring**: Record temperature every 4 hours in a health journal.\n\n⚠️ **Seek ER Care If**: Accompanied by stiff neck, shortness of breath, or confusion.`;
-    } else {
-      content = `🩺 **CLINICAL PYREXIA EVALUATION & INFECTION RESPONSE**\n\n• **Pathophysiology**: Febrile response driven by interleukin-1 and prostaglandin E2 elevation.\n• **Patient Triage**: Monitor for systemic inflammatory signs, secondary respiratory tract involvement, or skin petechiae.\n• **Therapeutic Measures**: Hydration protocol (30-40 ml/kg/day), antipyretic administration under clinical dosage guidelines.\n• **Escalation Trigger**: Sustained temperature >102.5°F refractory to antipyretics requires immediate clinical review.`;
-    }
-
+    let content =
+      '**Fever & Recovery Guidance**\n\n- Rest and maintain fluid intake with water, oral rehydration solution, or warm broths.\n- Log periodic temperature readings in **Vitals**.\n- Seek medical attention if fever exceeds **102 F (38.9 C)**, lasts beyond 3 days, or occurs with breathing distress or confusion.';
     if (language === 'Tamil') {
-      content = `காய்ச்சல் உடலின் நோய் எதிர்ப்பு அமைப்பு தொற்றுடன் போராடுவதன் அறிகுறியாகும். போதுமான தண்ணீர் குடித்து நன்கு ஓய்வு எடுக்கவும். காய்ச்சல் 102°F க்கும் அதிகமாக இருந்தால் மருத்துவரை அணுகவும்.`;
+      content =
+        'காய்ச்சல் உடலின் நோய் எதிர்ப்பு அமைப்பு தொற்றுடன் போராடுவதன் அறிகுறியாகும். போதுமான தண்ணீர் குடித்து ஓய்வு எடுக்கவும். 102°F க்கும் அதிகமாக இருந்தால் மருத்துவரை அணுகவும்.';
     } else if (language === 'Hindi') {
-      content = `बुखार इस बात का संकेत है कि आपका शरीर संक्रमण से लड़ रहा है। भरपूर आराम करें, पानी पिएं और तापमान पर नज़र रखें। यदि बुखार 102°F से अधिक है, तो डॉक्टर से सलाह लें।`;
+      content =
+        'बुखार शरीर की प्रतिरक्षा प्रतिक्रिया का संकेत है। भरपूर आराम करें, तरल पदार्थ लें और तापमान मॉनिटर करें। 102°F से अधिक होने पर डॉक्टर से सलाह लें।';
     }
-
     return {
       content,
-      questions: language === 'Tamil' ? ['மருத்துவரிடம் கேட்க', 'மருத்துவமனை கண்டறி', 'பரிசோதனை தேதி'] : language === 'Hindi' ? ['डॉक्टर से पूछें', 'क्लिनिक खोजें', 'चेकअप तिथि'] : ['Prepare questions for doctor', 'Find nearby clinics', 'Check health checkup due date'],
-      isEmergency: false
+      questions: ['Prepare for Doctor Visit', 'Check my Health Snapshot'],
+      isEmergency: false,
     };
   }
 
-  // 5. Diet & Nutrition Queries
-  if (queryLower.includes('diet') || queryLower.includes('food') || queryLower.includes('nutrition') || queryLower.includes('meal')) {
-    let content = '';
-    if (style === 'Simple') {
-      content = `🥗 **Balanced Diet Basics**: Eat 50% vegetables, 25% lean protein, and 25% whole grains. Limit processed sugar and drink 2-3L water daily.`;
-    } else if (style === 'Detailed') {
-      content = `🥗 **Comprehensive Clinical Meal Plan**:\n\n1. **Macro Distribution**: 50% fiber-dense vegetables, 25% quality proteins (tofu, legumes, fish), 25% low-GI complex carbs (quinoa, oats).\n2. **Hydration Engine**: Drink 2.5-3L water to optimize renal filtration and metabolic energy.\n3. **Micronutrients**: Include leafy greens for Vitamin K & iron, and seeds for Omega-3 fatty acids.`;
-    } else {
-      content = `📋 **CLINICAL NUTRITION & METABOLIC PROTOCOL**\n\n• **Glycemic Index Control**: Prioritize complex polysaccharides to attenuate post-prandial insulin spikes.\n• **Dietary Sodium Target**: Enforce <2,000 mg/day sodium cap for vascular tone preservation.\n• **Lipid Modulation**: Incorporate monounsaturated fatty acids to support high-density lipoprotein (HDL) ratio.`;
-    }
-
+  // 8. Diet / Nutrition / Health Topics
+  if (queryLower.includes('diet') || queryLower.includes('food') || queryLower.includes('nutrition') || queryLower.includes('topic') || queryLower.includes('sleep') || queryLower.includes('stress') || queryLower.includes('cardio')) {
+    let content =
+      '**Evidence-Based Health & Lifestyle Guidance**\n\n- **Balanced Plate:** Pair high-fiber vegetables and whole grains with lean protein while moderating excess sodium.\n- **Sleep & Stress:** Keep consistent sleep/wake hours and take brief daytime breathing/movement breaks.\n- **Preventive Tracking:** Review BP, glucose, and lipid targets periodically in Health Analytics.';
     if (language === 'Tamil') {
-      content = `சீரான ஆரோக்கியத்திற்கு 50% காய்கறிகள், 25% புரதம் மற்றும் 25% தானியங்கள் அடங்கிய உணவை உட்கொள்ளவும். தினமும் 2-3 லிட்டர் தண்ணீர் குடிப்பது அவசியம்.`;
+      content =
+        'சீரான ஆரோக்கியத்திற்கு காய்கறிகள், புரதம் மற்றும் முழு தானியங்களை சேர்த்து, தினமும் போதுமான தண்ணீரும் சீரான தூக்கமும் கடைப்பிடிக்கவும்.';
     } else if (language === 'Hindi') {
-      content = `बेहतर स्वास्थ्य के लिए 50% हरी सब्जियां, 25% प्रोटीन और 25% कार्बोहाइड्रेट युक्त संतुलित आहार लें। रोजाना 2-3 लीटर पानी पिएं।`;
+      content =
+        'बेहतर स्वास्थ्य के लिए संतुलित आहार, पर्याप्त जल सेवन, नियमित हल्का व्यायाम और 7-8 घंटे की नियमित नींद अपनाएं।';
     }
-
     return {
       content,
-      questions: language === 'Tamil' ? ['உணவு முறை பார்க்க', 'நீர்ச்சத்து அளவீடு', 'கொலஸ்ட்ரால் குறிப்புகள்'] : language === 'Hindi' ? ['डाइट प्लान देखें', 'पानी की मात्रा', 'कोलेस्ट्रॉल टिप्स'] : ['View Diet & Nutrition Plans', 'How much water should I drink?', 'Check cholesterol tips'],
-      isEmergency: false
+      questions: ['Tell me more about Sleep Hygiene & Rest', 'Tell me more about Cardiovascular Health', 'Check my Health Snapshot'],
+      isEmergency: false,
     };
   }
 
-  // 6. Default General Educational Response
-  let content = '';
-  if (style === 'Simple') {
-    content = `💡 **AI Health Guidance**: I can assist you with understanding symptoms, preparing questions for your doctor visit, checking active medicines, and explaining lab reports.`;
-  } else if (style === 'Detailed') {
-    content = `💡 **Detailed Healthcare Companion Guidance**:\n\n• **Symptoms & Triage**: Learn safe home care measures and red-flag warning signs.\n• **Medications**: Check dosage schedules and pharmacist consultation checklists.\n• **Doctor Visit Prep**: Generate tailored question lists before your appointment with Dr. Rajesh Kumar.`;
-  } else {
-    content = `🩺 **CLINICAL PORTAL ASSISTANT & HEALTHCARE GUIDELINES**\n\n• **Scope of Service**: Provides evidence-based general health education, biometric trend interpretation, and appointment preparation.\n• **Regulatory Compliance**: ABDM 2.0 & HIPAA compliant data handling.\n• **Physician Disclaimer**: Information provided does not constitute direct medical diagnosis or prescription modification.`;
-  }
-
+  // 9. General Fallback (concise & actionable)
+  let content =
+    '**AI Health Companion Guidance**\n\nAsk me about your latest vitals, active medications, any medical term or lab test, or attach a saved record below for a structured review.';
   if (language === 'Tamil') {
-    content = `வணக்கம்! நான் உங்கள் AI மருத்துவ உதவியாளன். உங்களின் மருத்துவ சந்தேகங்கள், மருந்துகள், பரிசோதனை முடிவுகள் மற்றும் மருத்துவ சந்திப்புகளுக்கு வழிகாட்ட தயாராக உள்ளேன்.`;
+    content =
+      'வணக்கம்! உங்களின் மருத்துவ சந்தேகங்கள், மருந்துகள், பரிசோதனை முடிவுகள் மற்றும் மருத்துவ சந்திப்புகளுக்கு வழிகாட்ட தயாராக உள்ளேன்.';
   } else if (language === 'Hindi') {
-    content = `नमस्ते! मैं आपका AI स्वास्थ्य सहायक हूं। मैं आपकी स्वास्थ्य संबंधी जानकारी, दवाइयों, जांच रिपोर्ट और डॉक्टर अपॉइंटमेंट में मार्गदर्शन करने के लिए तत्पर हूं।`;
+    content =
+      'नमस्ते! मैं आपकी स्वास्थ्य जानकारी, दवाइयों, जांच रिपोर्ट और डॉक्टर अपॉइंटमेंट की तैयारी में मार्गदर्शन करने के लिए उपलब्ध हूँ।';
   }
 
   return {
     content,
-    questions: language === 'Tamil' ? ['மருத்துவ வார்த்தைகள் விளக்கம்', 'மருத்துவர் தயாரிப்பு', 'ஆரோக்கிய தலைப்புகள்', 'சுகாதார சுருக்கம்'] : language === 'Hindi' ? ['चिकित्सा शब्द व्याख्या', 'डॉक्टर विजिट तैयारी', 'स्वास्थ्य विषय', 'हेल्थ स्नैपशॉट'] : ['Explain a Medical Term', 'Prepare for Doctor Visit', 'Explore Health Topics', 'Check my Health Snapshot'],
-    isEmergency: false
+    questions: ['Check my Health Snapshot', 'Explain a Medical Term', 'Prepare for Doctor Visit', 'Tell me about my active medicines'],
+    isEmergency: false,
   };
 };

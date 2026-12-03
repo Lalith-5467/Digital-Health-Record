@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { FileText, ArrowRight, Download } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { recordApi } from '../../services/dhrApis';
+import { downloadAuthenticatedFile } from '../../services/apiClient';
 
 interface RecentRecordsCardProps {
   onNavigate: (id: string) => void;
@@ -33,10 +34,15 @@ export const RecentRecordsCard: React.FC<RecentRecordsCardProps> = ({ onNavigate
       .catch(() => setRecords([]));
   }, []);
 
-  const handleDownload = (e: React.MouseEvent, rec: { title: string; fileUrl?: string }) => {
+  const handleDownload = async (e: React.MouseEvent, rec: { title: string; fileUrl?: string }) => {
     e.stopPropagation();
     if (rec.fileUrl) {
-      window.open(rec.fileUrl, '_blank');
+      try {
+        await downloadAuthenticatedFile(rec.fileUrl, rec.title);
+        onToast(`✓ Document downloaded: ${rec.title}`);
+      } catch (err: any) {
+        onToast(err?.message || 'Unable to download document.');
+      }
     } else {
       onToast(`Viewing record details for ${rec.title}`);
       onNavigate('records');

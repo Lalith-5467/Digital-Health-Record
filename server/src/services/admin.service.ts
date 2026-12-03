@@ -68,11 +68,15 @@ export class AdminService {
       where.role = options.role.toUpperCase() as Role;
     }
 
-    // Filter by status (ACTIVE / INACTIVE)
+    // Filter by status (ACTIVE / INACTIVE or ApprovalStatus)
     if (options.status) {
       const upper = options.status.toUpperCase();
       if (upper === 'ACTIVE') where.isActive = true;
-      if (upper === 'INACTIVE') where.isActive = false;
+      else if (upper === 'INACTIVE') where.isActive = false;
+      else if (upper === 'PENDING_REVIEW' || upper === 'PENDING') where.approvalStatus = ApprovalStatus.PENDING_REVIEW;
+      else if (upper === 'APPROVED') where.approvalStatus = ApprovalStatus.APPROVED;
+      else if (upper === 'REJECTED') where.approvalStatus = ApprovalStatus.REJECTED;
+      else if (upper === 'SUSPENDED') where.approvalStatus = ApprovalStatus.SUSPENDED;
     }
 
     // Search by email
@@ -98,6 +102,8 @@ export class AdminService {
           phoneNumber: true,
           abhaId: true,
           isActive: true,
+          emailVerified: true,
+          approvalStatus: true,
           isOriginalSuperAdmin: true,
           isViewOnly: true,
           createdAt: true,
@@ -162,6 +168,14 @@ export class AdminService {
           }
         : null;
 
+      const effectiveApproval =
+        (u.doctor as any)?.approvalStatus ||
+        (u.nurse as any)?.approvalStatus ||
+        (u.pharmacist as any)?.approvalStatus ||
+        (u.insuranceProvider as any)?.approvalStatus ||
+        u.approvalStatus ||
+        (u.isActive ? ApprovalStatus.APPROVED : ApprovalStatus.PENDING_REVIEW);
+
       return {
         id: u.id,
         email: u.email,
@@ -178,6 +192,9 @@ export class AdminService {
         phoneNumber: u.phoneNumber,
         abhaId: u.abhaId,
         isActive: u.isActive,
+        emailVerified: Boolean(u.emailVerified),
+        approvalStatus: u.approvalStatus || effectiveApproval,
+        profileApprovalStatus: effectiveApproval,
         status: u.isActive ? 'ACTIVE' : 'INACTIVE',
         createdAt: u.createdAt,
         updatedAt: u.updatedAt,
@@ -212,7 +229,12 @@ export class AdminService {
       include: {
         doctor: true,
         nurse: true,
-        pharmacist: true,
+        pharmacist: {
+          include: {
+            hospitalRef: true,
+            pharmacy: true,
+          },
+        },
         patient: {
           include: {
             appointments: { include: { doctor: true } },
@@ -227,10 +249,18 @@ export class AdminService {
       if (target.doctor?.hospital?.trim().toLowerCase() === hospName) return true;
       if (target.nurse?.hospital?.trim().toLowerCase() === hospName) return true;
       if (target.pharmacist?.pharmacyName?.trim().toLowerCase() === hospName) return true;
+      if (target.pharmacist?.hospitalRef?.name?.trim().toLowerCase() === hospName) return true;
+      if (target.pharmacist?.pharmacy?.name?.trim().toLowerCase() === hospName) return true;
+      if (target.department?.trim().toLowerCase() === hospName) return true;
       if (target.patient?.appointments?.some((a) => a.doctor?.hospital?.trim().toLowerCase() === hospName)) return true;
       if (target.patient?.medicalRecords?.some((m) => m.hospital?.trim().toLowerCase() === hospName)) return true;
     }
-    if (hospitalId && target.patient?.hospitalId === hospitalId) return true;
+    if (hospitalId) {
+      if (target.patient?.hospitalId === hospitalId) return true;
+      if (target.doctor?.hospitalId === hospitalId) return true;
+      if (target.nurse?.hospitalId === hospitalId) return true;
+      if (target.pharmacist?.hospitalId === hospitalId) return true;
+    }
     return false;
   }
 
@@ -247,6 +277,8 @@ export class AdminService {
         phoneNumber: true,
         abhaId: true,
         isActive: true,
+        emailVerified: true,
+        approvalStatus: true,
         createdAt: true,
         updatedAt: true,
         patient: {
@@ -280,9 +312,9 @@ export class AdminService {
 
         const hospName = actor.managedHospitalName.trim().toLowerCase();
         const hospId = actor.managedHospitalId;
-        const docMatch = user.doctor?.hospital?.trim().toLowerCase() === hospName;
-        const nurseMatch = user.nurse?.hospital?.trim().toLowerCase() === hospName;
-        const pharmMatch = user.pharmacist?.pharmacyName?.trim().toLowerCase() === hospName;
+        const docMatch = user.doctor?.hospital?.trim().toLowerCase() === hospName || Boolean(hospId && user.doctor?.hospitalId === hospId);
+        const nurseMatch = user.nurse?.hospital?.trim().toLowerCase() === hospName || Boolean(hospId && user.nurse?.hospitalId === hospId);
+        const pharmMatch = user.pharmacist?.pharmacyName?.trim().toLowerCase() === hospName || Boolean(hospId && user.pharmacist?.hospitalId === hospId);
         const patientHospMatch = user.patient?.hospitalId && hospId && user.patient.hospitalId === hospId;
         const patientApptMatch = user.patient?.appointments?.some((a: any) => a.doctor?.hospital?.trim().toLowerCase() === hospName);
         const patientRecMatch = user.patient?.medicalRecords?.some((m: any) => m.hospital?.trim().toLowerCase() === hospName);
@@ -310,6 +342,9 @@ export class AdminService {
       role: user.role,
       phone: user.phoneNumber,
       abhaId: user.abhaId,
+      isActive: user.isActive,
+      emailVerified: user.emailVerified,
+      approvalStatus: user.approvalStatus,
       status: user.isActive ? 'ACTIVE' : 'INACTIVE',
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
@@ -421,6 +456,188 @@ export class AdminService {
       role: updated.role,
       phone: updated.phoneNumber,
       abhaId: updated.abhaId,
+      status: updated.isActive ? 'ACTIVE' : 'INACTIVE',
+      updatedAt: updated.updatedAt,
+    };
+  }
+
+  /**
+   * Approve, reject, suspend, or set pending review for a user & their clinical/provider profile
+   */
+  static async updateUserApprovalStatus(
+    targetUserId: string,
+    nextApprovalStatus: ApprovalStatus,
+    reason: string | undefined,
+    actorId: string,
+    ipAddress?: string,
+    actorRole?: Role,
+    actorIsOriginal?: boolean,
+    actorIsViewOnly?: boolean,
+    actorIsHospitalAdmin?: boolean,
+    actorHospitalId?: string,
+    actorHospitalName?: string
+  ) {
+    if (actorIsViewOnly) {
+      const err: AppError = new Error(
+        'Access denied: Secondary Super Admin accounts have view-only clearance and cannot approve or reject users'
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: targetUserId },
+      include: {
+        doctor: true,
+        nurse: true,
+        pharmacist: {
+          include: {
+            pharmacy: true,
+          },
+        },
+        insuranceProvider: true,
+      },
+    });
+
+    if (!user) {
+      const err: AppError = new Error(`User with ID ${targetUserId} not found`);
+      err.statusCode = 404;
+      throw err;
+    }
+
+    if (actorIsHospitalAdmin) {
+      if (user.role === Role.ADMIN || user.role === Role.SUPER_ADMIN) {
+        const err: AppError = new Error(
+          'Access denied: Hospital administrators cannot modify administrative account approvals'
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+      const isAffiliated = await AdminService.checkUserHospitalAffiliation(
+        targetUserId,
+        actorHospitalName,
+        actorHospitalId
+      );
+      if (!isAffiliated) {
+        const err: AppError = new Error(
+          'Access denied: Hospital administrators can only review staff accounts belonging to their own hospital'
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+    }
+
+    if (user.isOriginalSuperAdmin && !actorIsOriginal) {
+      const err: AppError = new Error(
+        'Access denied: Cannot modify the approval status of the Original Root Super Admin account'
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (user.role === Role.SUPER_ADMIN && actorRole !== Role.SUPER_ADMIN) {
+      const err: AppError = new Error('Access denied: Ordinary Admin cannot approve or suspend a Super Admin');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const nextActive = nextApprovalStatus === ApprovalStatus.APPROVED;
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.update({
+        where: { id: targetUserId },
+        data: {
+          approvalStatus: nextApprovalStatus,
+          isActive: nextActive,
+        },
+        select: {
+          id: true,
+          email: true,
+          role: true,
+          isActive: true,
+          emailVerified: true,
+          approvalStatus: true,
+          updatedAt: true,
+        },
+      });
+
+      if (user.role === Role.DOCTOR && user.doctor) {
+        await tx.doctor.update({
+          where: { id: user.doctor.id },
+          data: { approvalStatus: nextApprovalStatus },
+        });
+      } else if (user.role === Role.NURSE && user.nurse) {
+        await tx.nurse.update({
+          where: { id: user.nurse.id },
+          data: { approvalStatus: nextApprovalStatus },
+        });
+      } else if (user.role === Role.PHARMACIST && user.pharmacist) {
+        await tx.pharmacist.update({
+          where: { id: user.pharmacist.id },
+          data: { approvalStatus: nextApprovalStatus },
+        });
+        if (user.pharmacist.pharmacyId) {
+          if (nextApprovalStatus === ApprovalStatus.APPROVED) {
+            await tx.pharmacy.update({
+              where: { id: user.pharmacist.pharmacyId },
+              data: { isVerified: true, isActive: true, tieUpStatus: 'ACTIVE' },
+            });
+          } else {
+            const otherApprovedCount = await tx.pharmacist.count({
+              where: {
+                pharmacyId: user.pharmacist.pharmacyId,
+                userId: { not: targetUserId },
+                approvalStatus: ApprovalStatus.APPROVED,
+              },
+            });
+            if (otherApprovedCount === 0) {
+              await tx.pharmacy.update({
+                where: { id: user.pharmacist.pharmacyId },
+                data: {
+                  isVerified: false,
+                  tieUpStatus: nextApprovalStatus === ApprovalStatus.PENDING_REVIEW ? 'PENDING' : 'SUSPENDED',
+                },
+              });
+            }
+          }
+        }
+      } else if (user.role === Role.INSURANCE_PROVIDER && user.insuranceProvider) {
+        await tx.insuranceProvider.update({
+          where: { id: user.insuranceProvider.id },
+          data: { approvalStatus: nextApprovalStatus },
+        });
+      }
+
+      if (!nextActive) {
+        await tx.userSession.updateMany({
+          where: { userId: targetUserId, isRevoked: false },
+          data: { isRevoked: true },
+        });
+      }
+
+      return u;
+    });
+
+    await AuditService.log({
+      userId: actorId,
+      action: 'USER_APPROVAL_UPDATED',
+      entityType: 'users',
+      entityId: targetUserId,
+      ipAddress,
+      details: {
+        previousApprovalStatus: user.approvalStatus,
+        newApprovalStatus: nextApprovalStatus,
+        reason: reason?.trim() || null,
+      },
+    });
+
+    return {
+      id: updated.id,
+      email: updated.email,
+      role: updated.role,
+      isActive: updated.isActive,
+      emailVerified: updated.emailVerified,
+      approvalStatus: updated.approvalStatus,
       status: updated.isActive ? 'ACTIVE' : 'INACTIVE',
       updatedAt: updated.updatedAt,
     };
@@ -702,11 +919,14 @@ export class AdminService {
       const user = await tx.user.create({
         data: {
           email: normalizedEmail,
+          fullName: name,
           passwordHash,
           role,
           phoneNumber: phoneNumber?.trim() || null,
           abhaId: trimmedAbha,
           isActive: activeBool,
+          emailVerified: true,
+          approvalStatus: ApprovalStatus.APPROVED,
           isOriginalSuperAdmin: isOriginal,
           isViewOnly: isView,
         } as any,
@@ -774,6 +994,19 @@ export class AdminService {
         }
         case Role.DOCTOR: {
           const effectiveHospital = (actorIsHospitalAdmin && actorHospitalName) ? actorHospitalName : (hospital?.trim() || null);
+          let targetHospId: string | undefined = actorIsHospitalAdmin ? actorHospitalId : undefined;
+          if (!targetHospId && effectiveHospital) {
+            const h = await tx.hospital.findFirst({
+              where: {
+                OR: [
+                  { name: effectiveHospital },
+                  { code: effectiveHospital },
+                  { id: effectiveHospital },
+                ],
+              },
+            });
+            if (h) targetHospId = h.id;
+          }
           await tx.doctor.create({
             data: {
               userId: user.id,
@@ -782,22 +1015,39 @@ export class AdminService {
               qualification: qualification?.trim() || null,
               licenseNumber: trimmedLicense,
               hospital: effectiveHospital,
+              hospitalId: targetHospId || null,
               experienceYears: experienceYears ? parseInt(String(experienceYears), 10) : 0,
               consultationFee: consultationFee ? parseFloat(String(consultationFee)) : 0.0,
               about: about?.trim() || null,
+              approvalStatus: ApprovalStatus.APPROVED,
             },
           });
           break;
         }
         case Role.NURSE: {
           const effectiveHospital = (actorIsHospitalAdmin && actorHospitalName) ? actorHospitalName : (hospital?.trim() || null);
+          let targetHospId: string | undefined = actorIsHospitalAdmin ? actorHospitalId : undefined;
+          if (!targetHospId && effectiveHospital) {
+            const h = await tx.hospital.findFirst({
+              where: {
+                OR: [
+                  { name: effectiveHospital },
+                  { code: effectiveHospital },
+                  { id: effectiveHospital },
+                ],
+              },
+            });
+            if (h) targetHospId = h.id;
+          }
           await tx.nurse.create({
             data: {
               userId: user.id,
               fullName: name,
               hospital: effectiveHospital,
+              hospitalId: targetHospId || null,
               department: department?.trim() || null,
               licenseNumber: trimmedLicense,
+              approvalStatus: ApprovalStatus.APPROVED,
             },
           });
           break;
@@ -878,6 +1128,7 @@ export class AdminService {
               licenseNumber: trimmedLicense,
               supportPhone: supportPhone?.trim() || phoneNumber?.trim() || null,
               supportEmail: supportEmail?.trim() || normalizedEmail,
+              approvalStatus: ApprovalStatus.APPROVED,
             },
           });
           break;

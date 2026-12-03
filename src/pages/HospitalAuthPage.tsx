@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import {
   Building2,
@@ -14,11 +14,13 @@ import {
   FileText,
   MapPin,
   Phone,
-  Award
+  Award,
+  ShieldCheck,
+  Loader2
 } from 'lucide-react';
 import { Logo } from '../components/ui/Logo';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
-import { adminApi, hospitalAuthApi } from '../services/dhrApis';
+import { adminApi, authApi, hospitalAuthApi } from '../services/dhrApis';
 import { setAuthToken } from '../services/apiClient';
 import { type HospitalAdminRecord } from '../types/hospital';
 import { TermsProtocolModal, type LegalTab } from '../components/auth/TermsProtocolModal';
@@ -56,12 +58,95 @@ export const HospitalAuthPage: React.FC<HospitalAuthPageProps> = ({
   const [bedCapacity, setBedCapacity] = useState<number | ''>('');
   const [accreditation, setAccreditation] = useState('NABH & JCI Accredited');
 
+  // Hospital registration Email OTP verification states
+  const [otpCode, setOtpCode] = useState('');
+  const [isOtpSent, setIsOtpSent] = useState(false);
+  const [isEmailVerified, setIsEmailVerified] = useState(false);
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+  const [otpCountdown, setOtpCountdown] = useState(0);
+  const [otpExpirySeconds, setOtpExpirySeconds] = useState(0);
+  const [otpError, setOtpError] = useState('');
+
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
   const [agreedTerms, setAgreedTerms] = useState(false);
   const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
   const [legalModalTab, setLegalModalTab] = useState<LegalTab>('terms');
+
+  useEffect(() => {
+    let timer: any;
+    if (otpCountdown > 0) {
+      timer = setInterval(() => setOtpCountdown((c) => Math.max(0, c - 1)), 1000);
+    }
+    return () => clearInterval(timer);
+  }, [otpCountdown]);
+
+  useEffect(() => {
+    let timer: any;
+    if (otpExpirySeconds > 0 && isOtpSent && !isEmailVerified) {
+      timer = setInterval(() => setOtpExpirySeconds((s) => Math.max(0, s - 1)), 1000);
+    }
+    return () => clearInterval(timer);
+  }, [otpExpirySeconds, isOtpSent, isEmailVerified]);
+
+  const handleSendHospitalOtp = async () => {
+    const cleanEmail = adminEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setOtpError('Please enter a valid administrator email address first.');
+      setErrorMsg('Please enter a valid administrator email address before sending OTP.');
+      return;
+    }
+    setOtpSending(true);
+    setOtpError('');
+    setErrorMsg(null);
+    try {
+      await authApi.sendOtp(cleanEmail, adminName.trim() || 'Hospital Administrator', 'hospital');
+      setIsOtpSent(true);
+      setIsEmailVerified(false);
+      setOtpCode('');
+      setOtpCountdown(60);
+      setOtpExpirySeconds(600);
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to send verification code. Please check the administrator email.';
+      setOtpError(msg);
+      setErrorMsg(msg);
+    } finally {
+      setOtpSending(false);
+    }
+  };
+
+  const handleVerifyHospitalOtp = async () => {
+    if (!isOtpSent) {
+      setOtpError("Please click 'Send OTP' first.");
+      return;
+    }
+    if (otpExpirySeconds === 0) {
+      setOtpError('Verification code expired. Please request a new code.');
+      return;
+    }
+    if (!otpCode || otpCode.trim().length !== 6) {
+      setOtpError('Please enter the 6-digit verification code.');
+      return;
+    }
+    setOtpVerifying(true);
+    setOtpError('');
+    setErrorMsg(null);
+    try {
+      await authApi.verifyOtp(adminEmail.trim().toLowerCase(), otpCode.trim());
+      setIsEmailVerified(true);
+      setOtpCountdown(0);
+      setOtpExpirySeconds(0);
+      setOtpError('');
+    } catch (err: any) {
+      const msg = err?.message || 'Invalid or expired verification code.';
+      setOtpError(msg);
+      setErrorMsg(msg);
+    } finally {
+      setOtpVerifying(false);
+    }
+  };
 
   const openLegalModal = (tab: LegalTab, e: React.MouseEvent) => {
     e.preventDefault();
@@ -107,7 +192,7 @@ export const HospitalAuthPage: React.FC<HospitalAuthPageProps> = ({
             role: 'Admin',
             hospital: foundHospital.name
           }));
-        } catch {}
+        } catch { }
 
         if (onSuccessLogin) {
           onSuccessLogin(foundHospital);
@@ -140,8 +225,20 @@ export const HospitalAuthPage: React.FC<HospitalAuthPageProps> = ({
       return;
     }
 
-    if (!adminEmail.trim()) {
-      setErrorMsg('Administrator Email is required');
+    if (!adminEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail.trim())) {
+      setErrorMsg('Please enter a valid Administrator Email address');
+      setIsLoading(false);
+      return;
+    }
+
+    if (!adminPassword.trim() || adminPassword.trim().length < 8) {
+      setErrorMsg('Administrator Password must be at least 8 characters long');
+      setIsLoading(false);
+      return;
+    }
+
+    if (!isEmailVerified) {
+      setErrorMsg('Please verify Administrator Email with the 6-digit OTP before submitting.');
       setIsLoading(false);
       return;
     }
@@ -162,19 +259,26 @@ export const HospitalAuthPage: React.FC<HospitalAuthPageProps> = ({
       email: adminEmail.trim().toLowerCase(),
       adminName: adminName.trim() || 'Medical Director',
       adminEmail: adminEmail.trim().toLowerCase(),
-      adminPassword: adminPassword.trim() || undefined,
+      adminPassword: adminPassword.trim(),
       bedCapacity: Number(bedCapacity) || 0,
       accreditation: accreditation.trim() || 'NABH Accredited',
     };
 
     try {
-      const res = await hospitalAuthApi.register(newHospPayload);
+      await hospitalAuthApi.register(newHospPayload);
       setIsLoading(false);
       setSuccessNotice(
         `Facility "${facilityName}" registered successfully! It is now submitted for Admin review. Once approved by the Directorate, you can log in with ${adminEmail}.`
       );
       setMode('login');
       setLoginEmail(adminEmail);
+      setAdminPassword('');
+      setOtpCode('');
+      setIsOtpSent(false);
+      setIsEmailVerified(false);
+      setOtpExpirySeconds(0);
+      setOtpCountdown(0);
+      setOtpError('');
     } catch (err: any) {
       setIsLoading(false);
       const serverMsg = err?.response?.data?.message || err?.message;
@@ -419,15 +523,90 @@ export const HospitalAuthPage: React.FC<HospitalAuthPageProps> = ({
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                       Admin Email *
                     </label>
-                    <input
-                      type="email"
-                      required
-                      value={adminEmail}
-                      onChange={(e) => setAdminEmail(e.target.value)}
-                      placeholder="admin@hospital.in"
-                      className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white"
-                    />
+                    <div className="flex gap-2">
+                      <input
+                        type="email"
+                        required
+                        value={adminEmail}
+                        onChange={(e) => {
+                          setAdminEmail(e.target.value);
+                          if (isEmailVerified) setIsEmailVerified(false);
+                          if (isOtpSent) setIsOtpSent(false);
+                          setOtpCode('');
+                          setOtpError('');
+                          setOtpCountdown(0);
+                          setOtpExpirySeconds(0);
+                        }}
+                        placeholder="admin@hospital.in"
+                        className="flex-1 h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSendHospitalOtp}
+                        disabled={otpSending || otpVerifying || otpCountdown > 0 || isEmailVerified}
+                        className="px-3 h-10 rounded-xl text-[11px] font-bold bg-[#00a896] hover:bg-teal-600 text-white shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"
+                      >
+                        {otpSending ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : otpCountdown > 0 ? (
+                          `${otpCountdown}s`
+                        ) : isEmailVerified ? (
+                          'Verified'
+                        ) : isOtpSent ? (
+                          'Resend'
+                        ) : (
+                          'Send OTP'
+                        )}
+                      </button>
+                    </div>
                   </div>
+                </div>
+
+                {/* Administrator Email OTP Verification Card */}
+                <div className="rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
+                      <ShieldCheck className="w-4 h-4 text-[#00a896]" />
+                      <span>Administrator Email Verification</span>
+                    </div>
+                    {isEmailVerified ? (
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                        Verified
+                      </span>
+                    ) : isOtpSent && otpExpirySeconds > 0 ? (
+                      <span className="text-[11px] font-mono font-semibold text-teal-600 dark:text-teal-400">
+                        Expires in {Math.floor(otpExpirySeconds / 60)}:{String(otpExpirySeconds % 60).padStart(2, '0')}
+                      </span>
+                    ) : null}
+                  </div>
+                  {otpError && !isEmailVerified && (
+                    <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">{otpError}</p>
+                  )}
+                  {!isEmailVerified && (
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        disabled={!isOtpSent}
+                        value={otpCode}
+                        onChange={(e) => {
+                          setOtpCode(e.target.value.replace(/[^0-9]/g, ''));
+                          setOtpError('');
+                        }}
+                        placeholder={isOtpSent ? 'Enter 6-digit OTP' : 'Click Send OTP above first'}
+                        className="flex-1 h-9 px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono tracking-widest text-slate-900 dark:text-white disabled:opacity-50"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleVerifyHospitalOtp}
+                        disabled={otpVerifying || otpSending || !isOtpSent || otpCode.trim().length !== 6 || otpExpirySeconds === 0}
+                        className="px-4 h-9 rounded-xl text-xs font-bold bg-slate-900 dark:bg-teal-600 hover:bg-slate-800 dark:hover:bg-teal-500 text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        {otpVerifying ? 'Verifying...' : 'Verify OTP'}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
@@ -438,9 +617,10 @@ export const HospitalAuthPage: React.FC<HospitalAuthPageProps> = ({
                     <input
                       type="password"
                       required
+                      minLength={8}
                       value={adminPassword}
                       onChange={(e) => setAdminPassword(e.target.value)}
-                      placeholder="••••••••••••"
+                      placeholder="Min. 8 characters"
                       className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white"
                     />
                   </div>

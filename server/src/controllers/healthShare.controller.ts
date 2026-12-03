@@ -7,8 +7,12 @@ export const generateQRTokenController = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const durationMinutes = req.body.durationMinutes ? Number(req.body.durationMinutes) : 30;
-    const { patientId, patientName, userName, abhaId, regenerate } = req.body;
+    const hasDuration =
+      req.body?.durationMinutes !== undefined &&
+      req.body?.durationMinutes !== null &&
+      req.body?.durationMinutes !== '';
+    const durationMinutes = hasDuration ? Number(req.body.durationMinutes) : 30;
+    const { patientId, patientName, userName, abhaId, regenerate } = req.body || {};
     const data = await HealthShareService.generateQRToken(req.user?.id || '', durationMinutes, {
       patientId,
       patientName: patientName || userName,
@@ -32,8 +36,8 @@ export const validateQRTokenController = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { token } = req.body;
-    if (!token || typeof token !== 'string') {
+    const { token } = req.body || {};
+    if (!token || typeof token !== 'string' || !token.trim()) {
       res.status(400).json({ success: false, message: 'Valid QR token is required' });
       return;
     }
@@ -42,7 +46,7 @@ export const validateQRTokenController = async (
 
     res.status(200).json({
       success: true,
-      message: 'QR token validated and patient identified successfully',
+      message: 'QR token validated successfully',
       data,
     });
   } catch (error) {
@@ -56,12 +60,13 @@ export const createAccessRequestController = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { token, purpose, permissionScope, notes, durationMinutes } = req.body;
-    if (!token) {
+    const { token, purpose, permissionScope, notes, durationMinutes } = req.body || {};
+    if (!token || typeof token !== 'string' || !token.trim()) {
       res.status(400).json({ success: false, message: 'QR token reference is required' });
       return;
     }
 
+    const hasDuration = durationMinutes !== undefined && durationMinutes !== null && durationMinutes !== '';
     const data = await HealthShareService.createAccessRequest(
       req.user!.id,
       {
@@ -69,7 +74,7 @@ export const createAccessRequestController = async (
         purpose,
         permissionScope,
         notes,
-        durationMinutes: durationMinutes ? Number(durationMinutes) : 60,
+        durationMinutes: hasDuration ? Number(durationMinutes) : 60,
       },
       req.ip
     );
@@ -90,7 +95,10 @@ export const getPatientAccessRequestsController = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const data = await HealthShareService.getPatientAccessRequests(req.user!.id);
+    const patientId = typeof req.query.patientId === 'string' && req.query.patientId.trim()
+      ? req.query.patientId.trim()
+      : undefined;
+    const data = await HealthShareService.getPatientAccessRequests(req.user!.id, { patientId });
     res.status(200).json({
       success: true,
       data,
@@ -123,13 +131,14 @@ export const approveAccessRequestController = async (
 ): Promise<void> => {
   try {
     const requestId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-    const { permissionScope, durationMinutes } = req.body;
+    const { permissionScope, durationMinutes } = req.body || {};
+    const hasDuration = durationMinutes !== undefined && durationMinutes !== null && durationMinutes !== '';
 
     const data = await HealthShareService.approveAccessRequest(
       req.user!.id,
       requestId,
       permissionScope,
-      durationMinutes ? Number(durationMinutes) : 60,
+      hasDuration ? Number(durationMinutes) : 60,
       req.ip
     );
 

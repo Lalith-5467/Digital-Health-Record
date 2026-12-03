@@ -40,57 +40,137 @@ export const parseJwtRole = (token: string): string | null => {
   return null;
 };
 
+const getPortalContext = (pathLower: string) => {
+  const isDoctorPortal = pathLower.startsWith('/doctor');
+  const isNursePortal = pathLower.startsWith('/nurse');
+  const isPharmaPortal = pathLower.startsWith('/pharmacist');
+  const isCaregiverPortal = pathLower.startsWith('/caregiver');
+  const isInsurancePortal = pathLower.startsWith('/insurance');
+  const isHospitalPortal = pathLower.startsWith('/hospital');
+  const isAdminPortal =
+    pathLower.startsWith('/admin') ||
+    pathLower.startsWith('/superadmin') ||
+    pathLower.startsWith('/super-admin') ||
+    pathLower.startsWith('/super_admin');
+  const isAuthScreen =
+    pathLower === '/login' ||
+    pathLower === '/register' ||
+    pathLower === '/forgot-password' ||
+    pathLower.endsWith('/login') ||
+    pathLower.endsWith('/register');
+  const isUserPortal =
+    pathLower.startsWith('/user') ||
+    (!isDoctorPortal &&
+      !isNursePortal &&
+      !isPharmaPortal &&
+      !isCaregiverPortal &&
+      !isInsurancePortal &&
+      !isAdminPortal &&
+      !isHospitalPortal &&
+      !isAuthScreen);
+
+  return {
+    isDoctorPortal,
+    isNursePortal,
+    isPharmaPortal,
+    isCaregiverPortal,
+    isInsurancePortal,
+    isHospitalPortal,
+    isAdminPortal,
+    isAuthScreen,
+    isUserPortal,
+  };
+};
+
+export const doesRoleMatchCurrentPortal = (role: string | null, pathLower?: string): boolean => {
+  if (!role) return false;
+  const r = role.toUpperCase();
+  const ctx = getPortalContext((pathLower ?? (typeof window !== 'undefined' ? window.location.pathname : '')).toLowerCase());
+  if (ctx.isAuthScreen) return false;
+  if (ctx.isUserPortal) return r === 'PATIENT';
+  if (ctx.isDoctorPortal) return r === 'DOCTOR';
+  if (ctx.isPharmaPortal) return r === 'PHARMACIST';
+  if (ctx.isNursePortal) return r === 'NURSE';
+  if (ctx.isCaregiverPortal) return r === 'CAREGIVER';
+  if (ctx.isInsurancePortal) return r === 'INSURANCE_PROVIDER' || r === 'INSURANCE';
+  if (ctx.isHospitalPortal) return r === 'ADMIN' || r === 'SUPER_ADMIN' || r === 'HOSPITAL_ADMIN';
+  if (ctx.isAdminPortal) return r === 'ADMIN' || r === 'SUPER_ADMIN';
+  return true;
+};
+
 export const getAuthToken = (): string | null => {
   if (typeof window === 'undefined') return null;
   const path = window.location.pathname.toLowerCase();
-  const isDoctorPortal = path.startsWith('/doctor');
-  const isNursePortal = path.startsWith('/nurse');
-  const isPharmaPortal = path.startsWith('/pharmacist');
-  const isCaregiverPortal = path.startsWith('/caregiver');
-  const isInsurancePortal = path.startsWith('/insurance');
-  const isHospitalPortal = path.startsWith('/hospital');
-  const isAdminPortal = path.startsWith('/admin') || path.startsWith('/superadmin') || path.startsWith('/super-admin') || path.startsWith('/super_admin');
-  const isUserPortal = path.startsWith('/user') || (!isDoctorPortal && !isNursePortal && !isPharmaPortal && !isCaregiverPortal && !isInsurancePortal && !isAdminPortal && !isHospitalPortal);
+  const {
+    isDoctorPortal,
+    isNursePortal,
+    isPharmaPortal,
+    isCaregiverPortal,
+    isInsurancePortal,
+    isHospitalPortal,
+    isAdminPortal,
+    isAuthScreen,
+    isUserPortal,
+  } = getPortalContext(path);
 
-  // Check role-specific token first
-  if (isUserPortal) {
-    const pt = localStorage.getItem('patient_token');
-    if (pt) return pt;
-  } else if (isDoctorPortal) {
-    const dt = localStorage.getItem('doctor_token');
-    if (dt) return dt;
-  } else if (isPharmaPortal) {
-    const pht = localStorage.getItem('pharmacist_token');
-    if (pht) return pht;
-  } else if (isNursePortal) {
-    const nt = localStorage.getItem('nurse_token');
-    if (nt) return nt;
-  } else if (isCaregiverPortal) {
-    const ct = localStorage.getItem('caregiver_token');
-    if (ct) return ct;
-  } else if (isInsurancePortal) {
-    const it = localStorage.getItem('insurance_token');
-    if (it) return it;
-  } else if (isHospitalPortal) {
-    const ht = localStorage.getItem('hospital_token') || localStorage.getItem('hospital_admin_token');
-    if (ht) return ht;
-  } else if (isAdminPortal) {
-    const at = localStorage.getItem('super_admin_token') || localStorage.getItem('admin_token');
-    if (at) return at;
+  if (isAuthScreen) {
+    return null;
   }
 
-  const primary = (
+  // 1. Prefer per-tab sessionStorage token when its role matches the active portal
+  try {
+    const tabToken = sessionStorage.getItem('tab_auth_token');
+    if (tabToken) {
+      const tabRole = parseJwtRole(tabToken);
+      if (doesRoleMatchCurrentPortal(tabRole, path)) {
+        return tabToken;
+      }
+    }
+  } catch {}
+
+  // 2. Check role-specific localStorage token ONLY if its JWT role claim matches the portal
+  if (isUserPortal) {
+    const pt = localStorage.getItem('patient_token');
+    if (pt && parseJwtRole(pt) === 'PATIENT') return pt;
+  } else if (isDoctorPortal) {
+    const dt = localStorage.getItem('doctor_token');
+    if (dt && parseJwtRole(dt) === 'DOCTOR') return dt;
+  } else if (isPharmaPortal) {
+    const pht = localStorage.getItem('pharmacist_token');
+    if (pht && parseJwtRole(pht) === 'PHARMACIST') return pht;
+  } else if (isNursePortal) {
+    const nt = localStorage.getItem('nurse_token');
+    if (nt && parseJwtRole(nt) === 'NURSE') return nt;
+  } else if (isCaregiverPortal) {
+    const ct = localStorage.getItem('caregiver_token');
+    if (ct && parseJwtRole(ct) === 'CAREGIVER') return ct;
+  } else if (isInsurancePortal) {
+    const it = localStorage.getItem('insurance_token');
+    const ir = it ? parseJwtRole(it) : null;
+    if (it && (ir === 'INSURANCE_PROVIDER' || ir === 'INSURANCE')) return it;
+  } else if (isHospitalPortal) {
+    const ht = localStorage.getItem('hospital_token') || localStorage.getItem('hospital_admin_token');
+    const hr = ht ? parseJwtRole(ht) : null;
+    if (ht && (hr === 'ADMIN' || hr === 'SUPER_ADMIN' || hr === 'HOSPITAL_ADMIN')) return ht;
+  } else if (isAdminPortal) {
+    const st = localStorage.getItem('super_admin_token');
+    if (st && parseJwtRole(st) === 'SUPER_ADMIN') return st;
+    const at = localStorage.getItem('admin_token');
+    const ar = at ? parseJwtRole(at) : null;
+    if (at && (ar === 'ADMIN' || ar === 'SUPER_ADMIN')) return at;
+  }
+
+  const primary =
     localStorage.getItem('auth_token') ||
     localStorage.getItem('token') ||
     localStorage.getItem('jwt') ||
-    null
-  );
+    null;
 
   if (primary) {
     const role = parseJwtRole(primary);
-    // Enforce strict portal token match - do not leak tokens across different role portals
+    // Strict portal token match: NEVER leak another role's token into a mismatched portal
     if (isUserPortal && role && role !== 'PATIENT') {
-      return localStorage.getItem('patient_token') || primary;
+      return localStorage.getItem('patient_token') || null;
     }
     if (isDoctorPortal && role && role !== 'DOCTOR') {
       return localStorage.getItem('doctor_token') || null;
@@ -118,6 +198,9 @@ export const getAuthToken = (): string | null => {
 
 export const setAuthToken = (token: string): void => {
   if (typeof window !== 'undefined') {
+    try {
+      sessionStorage.setItem('tab_auth_token', token);
+    } catch {}
     safeLocalStorageSet('auth_token', token);
     safeLocalStorageSet('token', token);
     const role = parseJwtRole(token);
@@ -134,8 +217,65 @@ export const setAuthToken = (token: string): void => {
   }
 };
 
+export const clearPortalAuthToken = (pathLower?: string): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem('tab_auth_token');
+    sessionStorage.removeItem('tab_app_user');
+    sessionStorage.removeItem('tab_is_logged_in');
+  } catch {}
+
+  const p = (pathLower ?? window.location.pathname).toLowerCase();
+  const ctx = getPortalContext(p);
+
+  const removeIfMatches = (expectedRoles: string[]) => {
+    for (const key of ['auth_token', 'token', 'jwt']) {
+      const val = localStorage.getItem(key);
+      const r = val ? parseJwtRole(val) : null;
+      if (!r || expectedRoles.includes(r)) {
+        safeLocalStorageRemove(key);
+      }
+    }
+  };
+
+  if (ctx.isDoctorPortal) {
+    safeLocalStorageRemove('doctor_token');
+    safeLocalStorageRemove('doctor_user');
+    removeIfMatches(['DOCTOR']);
+  } else if (ctx.isPharmaPortal) {
+    safeLocalStorageRemove('pharmacist_token');
+    removeIfMatches(['PHARMACIST']);
+  } else if (ctx.isNursePortal) {
+    safeLocalStorageRemove('nurse_token');
+    removeIfMatches(['NURSE']);
+  } else if (ctx.isCaregiverPortal) {
+    safeLocalStorageRemove('caregiver_token');
+    removeIfMatches(['CAREGIVER']);
+  } else if (ctx.isInsurancePortal) {
+    safeLocalStorageRemove('insurance_token');
+    removeIfMatches(['INSURANCE_PROVIDER', 'INSURANCE']);
+  } else if (ctx.isHospitalPortal) {
+    safeLocalStorageRemove('hospital_token');
+    safeLocalStorageRemove('hospital_admin_token');
+    removeIfMatches(['ADMIN', 'SUPER_ADMIN', 'HOSPITAL_ADMIN']);
+  } else if (ctx.isAdminPortal) {
+    safeLocalStorageRemove('admin_token');
+    safeLocalStorageRemove('super_admin_token');
+    removeIfMatches(['ADMIN', 'SUPER_ADMIN']);
+  } else {
+    safeLocalStorageRemove('patient_token');
+    safeLocalStorageRemove('patient_user');
+    removeIfMatches(['PATIENT']);
+  }
+};
+
 export const clearAuthToken = (): void => {
   if (typeof window !== 'undefined') {
+    try {
+      sessionStorage.removeItem('tab_auth_token');
+      sessionStorage.removeItem('tab_app_user');
+      sessionStorage.removeItem('tab_is_logged_in');
+    } catch {}
     safeLocalStorageRemove('auth_token');
     safeLocalStorageRemove('token');
     safeLocalStorageRemove('jwt');
@@ -290,3 +430,51 @@ export const apiClient = {
       headers,
     }),
 };
+
+/**
+ * Downloads a protected document using the Authorization Bearer header (never ?token= query params)
+ * and saves it cleanly via a temporary Blob object URL.
+ */
+export async function downloadAuthenticatedFile(
+  fileUrl: string,
+  suggestedFileName?: string
+): Promise<void> {
+  const cleanUrl = fileUrl.trim();
+  let targetUrl = cleanUrl;
+  if (cleanUrl.startsWith('/uploads/')) {
+    targetUrl = `${API_BASE_URL}${cleanUrl}`;
+  } else if (cleanUrl.startsWith('/api/')) {
+    targetUrl = `${API_BASE_URL}${cleanUrl.slice('/api'.length)}`;
+  }
+
+  const token = getAuthToken();
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const response = await fetch(targetUrl, { method: 'GET', headers });
+  if (!response.ok) {
+    let errMsg = `Failed to download document (Status ${response.status})`;
+    try {
+      const json = await response.json();
+      if (json?.message) errMsg = json.message;
+    } catch {
+      // Non-JSON error body
+    }
+    throw new Error(errMsg);
+  }
+
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = suggestedFileName || cleanUrl.split('/').pop() || 'medical-document';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}

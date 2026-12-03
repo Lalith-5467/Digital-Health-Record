@@ -9,6 +9,7 @@ import {
   deleteRecordController,
   bulkDeleteRecordsController,
 } from '../controllers/medicalRecord.controller';
+import { downloadMedicalRecordAttachmentController } from '../controllers/document.controller';
 
 const router = Router();
 
@@ -29,7 +30,14 @@ router.get(
   getRecordsController
 );
 
-// 3. Get single medical record by ID (with ownership check)
+// 3. Download medical record binary attachment (strict consent & ownership check)
+router.get(
+  '/:id/download',
+  requireRole('PATIENT', 'DOCTOR', 'NURSE', 'CAREGIVER', 'ADMIN', 'SUPER_ADMIN'),
+  downloadMedicalRecordAttachmentController
+);
+
+// 4. Get single medical record by ID (with ownership check)
 router.get(
   '/:id',
   requireRole('PATIENT', 'DOCTOR', 'NURSE', 'CAREGIVER', 'ADMIN', 'SUPER_ADMIN'),

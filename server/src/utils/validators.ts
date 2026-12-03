@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Role, RecordType, PrescriptionStatus } from '@prisma/client';
+import { Role, RecordType, PrescriptionStatus, ApprovalStatus } from '@prisma/client';
 
 export const patientUpdateSchema = z.object({
   fullName: z.string().min(1).max(100).optional(),
@@ -122,6 +122,11 @@ export const insuranceUpdateSchema = z.object({
 
 export const statusUpdateSchema = z.object({
   status: z.enum(['ACTIVE', 'INACTIVE']).or(z.boolean()),
+});
+
+export const approvalUpdateSchema = z.object({
+  approvalStatus: z.nativeEnum(ApprovalStatus),
+  reason: z.string().max(500).optional(),
 });
 
 export const roleUpdateSchema = z.object({

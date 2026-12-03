@@ -1,14 +1,75 @@
 import { prisma } from '../config/prisma';
-import { Role } from '@prisma/client';
+import { Prisma, Role } from '@prisma/client';
 import { AppError } from '../middleware/errorHandler';
 import { NotificationService } from './notification.service';
+import {
+  ACTIVE_APPOINTMENT_STATUSES,
+  ClinicalAuthService,
+  type ClinicalActor,
+} from './clinicalAuth.service';
 
 export class ClinicalService {
   /**
-   * Get clinical patient records for Doctor
+   * Resolve a ClinicalActor from either a request AuthUser object or raw userId string.
    */
-  static async getDoctorPatients(userId: string) {
+  private static async resolveActor(userOrActor: ClinicalActor | string): Promise<ClinicalActor> {
+    if (typeof userOrActor !== 'string') {
+      return userOrActor;
+    }
+    const dbUser = await prisma.user.findUnique({
+      where: { id: userOrActor },
+      select: {
+        id: true,
+        role: true,
+        isViewOnly: true,
+        isOriginalSuperAdmin: true,
+        managedHospitals: { select: { id: true } },
+      },
+    });
+    if (!dbUser) {
+      throw new AppError('Authentication required', 401);
+    }
+    const managedHospitalId = dbUser.managedHospitals?.[0]?.id;
+    return {
+      id: dbUser.id,
+      role: dbUser.role,
+      isViewOnly: dbUser.isViewOnly || (dbUser.role === Role.SUPER_ADMIN && !dbUser.isOriginalSuperAdmin),
+      isOriginalSuperAdmin: dbUser.isOriginalSuperAdmin,
+      isHospitalAdmin: dbUser.role === Role.ADMIN && Boolean(managedHospitalId),
+      managedHospitalId,
+    };
+  }
+
+  /**
+   * Get clinical patient records strictly scoped to the Doctor's legitimate appointments,
+   * consultations, video consultations, or active approved HealthShare consents.
+   */
+  static async getDoctorPatients(userOrActor: ClinicalActor | string) {
+    const actor = await this.resolveActor(userOrActor);
+    const roleUpper = String(actor.role || '').toUpperCase();
+
+    if (roleUpper !== Role.DOCTOR && roleUpper !== Role.ADMIN && roleUpper !== Role.SUPER_ADMIN) {
+      throw new AppError('Forbidden: Insufficient role to access doctor patient directory', 403);
+    }
+
+    let doctorAuth: Awaited<ReturnType<typeof ClinicalAuthService.getDoctorAuthorizedPatients>> = null;
+    const where: Prisma.PatientWhereInput = {};
+
+    if (roleUpper === Role.DOCTOR) {
+      doctorAuth = await ClinicalAuthService.getDoctorAuthorizedPatients(actor.id);
+      if (!doctorAuth || doctorAuth.allPatientIds.size === 0) {
+        return [];
+      }
+      where.id = { in: Array.from(doctorAuth.allPatientIds) };
+    } else if (roleUpper === Role.ADMIN) {
+      const managedHospitalId = await ClinicalAuthService.resolveManagedHospitalId(actor);
+      if (managedHospitalId) {
+        where.hospitalId = managedHospitalId;
+      }
+    }
+
     const patients = await prisma.patient.findMany({
+      where,
       include: {
         user: { select: { email: true, phoneNumber: true, abhaId: true } },
         vitals: { orderBy: { recordedAt: 'desc' }, take: 10 },
@@ -17,16 +78,41 @@ export class ClinicalService {
         conditions: true,
         patientMedications: { where: { status: 'active' } },
         prescriptions: {
+          ...(doctorAuth ? { where: { doctorId: doctorAuth.doctorId } } : {}),
           include: { items: true },
           orderBy: { issuedAt: 'desc' },
         },
-        appointments: { orderBy: { appointmentDate: 'desc' } },
+        appointments: {
+          ...(doctorAuth
+            ? { where: { doctorId: doctorAuth.doctorId, status: { in: ACTIVE_APPOINTMENT_STATUSES } } }
+            : {}),
+          orderBy: { appointmentDate: 'desc' },
+        },
       },
-      take: 20,
+      take: 50,
     });
 
     return patients.map((p) => {
-      const age = p.dateOfBirth
+      const inCare = doctorAuth ? doctorAuth.carePatientIds.has(p.id) : true;
+      const hsScopes = doctorAuth ? doctorAuth.healthShareScopesByPatient.get(p.id) : undefined;
+      const allowVitals = inCare || Boolean(hsScopes?.has('vitals'));
+      const allowMedicalRecords = inCare || Boolean(hsScopes?.has('medical records'));
+      const allowReports = inCare || Boolean(hsScopes?.has('reports'));
+      const allowPrescriptions = inCare || Boolean(hsScopes?.has('prescriptions'));
+      const allowMedHistory = inCare || Boolean(hsScopes?.has('medication history') || allowPrescriptions);
+      const allowBasicInfo = inCare || Boolean(hsScopes?.has('basic information'));
+
+      const scopedVitals = allowVitals ? p.vitals : [];
+      const scopedRecords = p.medicalRecords.filter((r) => {
+        const isReport = r.type === 'LAB_REPORT' || r.type === 'IMAGING' || Boolean(r.fileUrl || r.fileName);
+        return isReport ? allowReports : allowMedicalRecords;
+      });
+      const scopedPrescriptions = allowPrescriptions ? p.prescriptions : [];
+      const scopedAllergies = allowBasicInfo || allowMedicalRecords ? p.allergies : [];
+      const scopedConditions = allowBasicInfo || allowMedicalRecords ? p.conditions : [];
+      const scopedActiveMeds = allowMedHistory ? p.patientMedications : [];
+
+      const age = allowBasicInfo && p.dateOfBirth
         ? `${Math.floor((Date.now() - new Date(p.dateOfBirth).getTime()) / (365.25 * 24 * 60 * 60 * 1000))} Years`
         : 'Not Recorded';
 
@@ -35,7 +121,7 @@ export class ClinicalService {
         ? `${new Date(latestAppt.appointmentDate).toLocaleDateString()} • ${latestAppt.slotTime}`
         : 'No Upcoming Appointment';
 
-      const meds = p.prescriptions.flatMap((rx) =>
+      const meds = scopedPrescriptions.flatMap((rx) =>
         rx.items.map((item, idx) => ({
           id: `m-${rx.id}-${idx}`,
           medicine: item.medicineName,
@@ -48,7 +134,7 @@ export class ClinicalService {
         }))
       );
 
-      const vitalsHistory = p.vitals.map((v) => ({
+      const vitalsHistory = scopedVitals.map((v) => ({
         date: new Date(v.recordedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
         bp: v.systolicBp && v.diastolicBp ? `${v.systolicBp}/${v.diastolicBp}` : 'Not Recorded',
         hr: v.heartRate ? String(v.heartRate) : 'Not Recorded',
@@ -56,7 +142,7 @@ export class ClinicalService {
         spo2: v.oxygenSaturation ? String(v.oxygenSaturation) : 'Not Recorded',
       }));
 
-      const labReports = p.medicalRecords
+      const labReports = scopedRecords
         .filter((r) => r.type === 'LAB_REPORT')
         .map((r) => ({
           id: r.id,
@@ -69,7 +155,7 @@ export class ClinicalService {
         }));
 
       const timeline = [
-        ...p.medicalRecords.slice(0, 5).map((r) => ({
+        ...scopedRecords.slice(0, 5).map((r) => ({
           id: `rec-${r.id}`,
           date: new Date(r.recordDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
           time: new Date(r.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -78,7 +164,7 @@ export class ClinicalService {
           type: r.type === 'LAB_REPORT' ? 'lab' : 'consultation',
           details: r.notes || `${r.type} recorded.`,
         })),
-        ...p.vitals.slice(0, 3).map((v) => ({
+        ...scopedVitals.slice(0, 3).map((v) => ({
           id: `vit-${v.id}`,
           date: new Date(v.recordedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
           time: new Date(v.recordedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -93,14 +179,14 @@ export class ClinicalService {
         })),
       ];
 
-      const realAllergies = (p.allergies || []).map((a) => a.allergen);
+      const realAllergies = (scopedAllergies || []).map((a) => a.allergen);
       const realDiagnoses = [
-        ...(p.conditions || []).map((c) => c.name),
-        ...p.prescriptions.map((rx) => rx.diagnosis).filter(Boolean),
+        ...(scopedConditions || []).map((c) => c.name),
+        ...scopedPrescriptions.map((rx) => rx.diagnosis).filter(Boolean),
       ];
       const activeMeds = meds.length > 0
         ? meds
-        : (p.patientMedications || []).map((m) => ({
+        : (scopedActiveMeds || []).map((m) => ({
             id: m.id,
             medicine: m.name,
             dose: m.dosage,
@@ -118,18 +204,18 @@ export class ClinicalService {
         patientId: p.user.abhaId || `MC-${p.id.slice(-5)}`,
         name: p.fullName,
         age,
-        gender: p.gender || 'Not Specified',
-        bloodGroup: p.bloodGroup || 'Not Recorded',
-        phone: p.user.phoneNumber || '',
+        gender: allowBasicInfo ? (p.gender || 'Not Specified') : 'Restricted',
+        bloodGroup: allowBasicInfo ? (p.bloodGroup || 'Not Recorded') : 'Restricted',
+        phone: allowBasicInfo ? (p.user.phoneNumber || '') : '',
         appointmentTime,
-        chiefComplaint: p.prescriptions[0]?.diagnosis || (p.conditions?.[0]?.name) || 'Routine Health Review',
+        chiefComplaint: scopedPrescriptions[0]?.diagnosis || (scopedConditions?.[0]?.name) || 'Routine Health Review',
         allergies: realAllergies,
         diagnosis: Array.from(new Set(realDiagnoses)),
         medications: activeMeds,
         vitalsHistory,
         labReports,
         timeline,
-        clinicalNotes: p.criticalMedicalNotes || '',
+        clinicalNotes: allowMedicalRecords ? (p.criticalMedicalNotes || '') : '',
       };
     });
   }
@@ -407,10 +493,13 @@ export class ClinicalService {
       });
     } catch {}
 
-    // Notify active on-duty nurses only (scoped to active user accounts)
+    // Notify active on-duty nurses ONLY in the matching hospital (or home-care pool if hospitalId is null)
     try {
       const nurses = await prisma.nurse.findMany({
-        where: { user: { isActive: true } },
+        where: {
+          user: { isActive: true },
+          hospitalId: patient.hospitalId || null,
+        },
         select: { userId: true },
         take: 10, // Cap broadcast to prevent notification flooding
       });
@@ -430,10 +519,41 @@ export class ClinicalService {
   }
 
   /**
-   * Get care requests for Nurse Portal
+   * Get care requests for Nurse Portal (strictly scoped by nurse assignment / matching hospital)
    */
-  static async getNurseCareRequests(userId: string) {
+  static async getNurseCareRequests(userOrActor: ClinicalActor | string) {
+    const actor = await this.resolveActor(userOrActor);
+    const roleUpper = String(actor.role || '').toUpperCase();
+    const where: Prisma.CareRequestWhereInput = {};
+
+    if (roleUpper === Role.NURSE) {
+      const nurse = await prisma.nurse.findUnique({
+        where: { userId: actor.id },
+        select: { id: true, hospitalId: true },
+      });
+      if (!nurse) {
+        throw new AppError('Nurse profile not found', 403);
+      }
+      where.OR = [
+        { nurseId: nurse.id },
+        {
+          status: 'Pending',
+          nurseId: null,
+          patient: { hospitalId: nurse.hospitalId || null },
+        },
+      ];
+    } else if (roleUpper === Role.ADMIN) {
+      const managedHospitalId = await ClinicalAuthService.resolveManagedHospitalId(actor);
+      if (!managedHospitalId) {
+        return [];
+      }
+      where.patient = { hospitalId: managedHospitalId };
+    } else if (roleUpper !== Role.SUPER_ADMIN) {
+      throw new AppError('Forbidden: Insufficient role to view nurse care requests', 403);
+    }
+
     const careRequests = await prisma.careRequest.findMany({
+      where,
       include: {
         patient: {
           include: {
@@ -494,6 +614,12 @@ export class ClinicalService {
     }
 
     const roleUpper = String(role || '').toUpperCase();
+    if (userId) {
+      const actor = await this.resolveActor(userId);
+      if (actor.isViewOnly) {
+        throw new AppError('Access denied: View-only accounts cannot modify care requests', 403);
+      }
+    }
     let nurseIdToAssign: string | undefined = undefined;
 
     if (roleUpper === 'PATIENT') {
@@ -506,7 +632,10 @@ export class ClinicalService {
     } else if (roleUpper === 'CAREGIVER') {
       if (!userId) throw new AppError('Authentication required', 401);
       const { CaregiverService } = await import('./caregiver.service');
-      await CaregiverService.validateCaregiverAccess(userId, 'CAREGIVER' as any, existing.patientId);
+      await CaregiverService.validateCaregiverAccess(userId, 'CAREGIVER' as any, existing.patientId, {
+        requiredScope: 'careCoordination',
+        isWrite: true,
+      });
     } else if (roleUpper === 'NURSE') {
       if (!userId) throw new AppError('Authentication required', 401);
       const nurse = await prisma.nurse.findUnique({ where: { userId } });
@@ -514,10 +643,24 @@ export class ClinicalService {
       if (existing.nurseId && existing.nurseId !== nurse.id) {
         throw new AppError('Forbidden: This care request is assigned to another nurse', 403);
       }
+      const nurseHospitalId = nurse.hospitalId || null;
+      const patientHospitalId = existing.patient?.hospitalId || null;
+      if (!existing.nurseId && nurseHospitalId !== patientHospitalId) {
+        throw new AppError('Forbidden: Cross-hospital care request cannot be claimed', 403);
+      }
+      if (nurse.hospitalId && existing.patient?.hospitalId && nurse.hospitalId !== existing.patient.hospitalId) {
+        throw new AppError('Forbidden: Cross-hospital care request access denied', 403);
+      }
       if (data.status === 'Accepted' || !existing.nurseId) {
         nurseIdToAssign = nurse.id;
       }
-    } else if (roleUpper !== 'ADMIN' && roleUpper !== 'SUPER_ADMIN') {
+    } else if (roleUpper === 'ADMIN') {
+      if (!userId) throw new AppError('Authentication required', 401);
+      const managedHospitalId = await ClinicalAuthService.resolveManagedHospitalId({ id: userId, role: Role.ADMIN });
+      if (!managedHospitalId || existing.patient?.hospitalId !== managedHospitalId) {
+        throw new AppError('Forbidden: Hospital Admin cannot modify cross-hospital care requests', 403);
+      }
+    } else if (roleUpper !== 'SUPER_ADMIN') {
       throw new AppError('Forbidden: Insufficient permissions to update care requests', 403);
     }
 

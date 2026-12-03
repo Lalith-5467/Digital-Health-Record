@@ -1,6 +1,7 @@
 import { prisma } from '../config/prisma';
 import { Role } from '@prisma/client';
 import { AppError } from '../middleware/errorHandler';
+import { ClinicalAuthService } from './clinicalAuth.service';
 
 export interface CreateVitalDTO {
   patientId?: string;
@@ -20,67 +21,22 @@ export class VitalService {
   /**
    * Helper to verify if the user is authorized to access the given patient's vitals
    */
-  private static async checkAuthorization(userId: string, role: Role, patientId: string): Promise<boolean> {
-    if (role === Role.ADMIN || role === Role.SUPER_ADMIN) {
-      return true;
-    }
-
-    if (role === Role.PATIENT) {
-      const patient = await prisma.patient.findUnique({ where: { userId } });
-      return !!patient && patient.id === patientId;
-    }
-
-    if (role === Role.NURSE) {
-      const nurse = await prisma.nurse.findUnique({ where: { userId } });
-      if (!nurse) return false;
-      const careReq = await prisma.careRequest.findFirst({
-        where: {
-          patientId,
-          OR: [{ nurseId: nurse.id }, { status: 'Pending' }],
-        },
-      });
-      if (careReq) return true;
-      if (nurse.hospitalId) {
-        const pat = await prisma.patient.findUnique({ where: { id: patientId }, select: { hospitalId: true } });
-        if (pat?.hospitalId && pat.hospitalId === nurse.hospitalId) return true;
+  private static async checkAuthorization(
+    userId: string,
+    role: Role,
+    patientId: string,
+    isWrite = false,
+    isViewOnly = false
+  ): Promise<void> {
+    await ClinicalAuthService.assertPatientAccess(
+      { id: userId, role, isViewOnly },
+      patientId,
+      {
+        isWrite,
+        healthShareScopes: ['Vitals'],
+        caregiverScope: 'vitals',
       }
-      return false;
-    }
-
-    if (role === Role.CAREGIVER) {
-      const caregiver = await prisma.caregiver.findUnique({ where: { userId } });
-      if (!caregiver) return false;
-      const activeLink = await prisma.patientCaregiverLink.findUnique({
-        where: { patientId_caregiverId: { patientId, caregiverId: caregiver.id } },
-      });
-      if (activeLink) {
-        return activeLink.consentStatus === 'ACTIVE';
-      }
-      const linked = await prisma.patient.findFirst({
-        where: {
-          id: patientId,
-          caregivers: { some: { id: caregiver.id } }
-        }
-      });
-      return !!linked;
-    }
-
-    if (role === Role.DOCTOR) {
-      const doctor = await prisma.doctor.findUnique({ where: { userId } });
-      if (!doctor) return false;
-      const now = new Date();
-      const activeSession = await prisma.patientAccessRequest.findFirst({
-        where: {
-          patientId,
-          doctorId: doctor.id,
-          status: 'APPROVED',
-          expiresAt: { gt: now }
-        }
-      });
-      return !!activeSession;
-    }
-
-    return false;
+    );
   }
 
   /**
@@ -92,18 +48,17 @@ export class VitalService {
     if (role === Role.PATIENT) {
       const patient = await prisma.patient.findUnique({ where: { userId } });
       if (!patient) throw new AppError('Patient profile not found', 404);
-      patientId = patient.id; // Override to strictly own ID
+      if (patientIdQuery && patientIdQuery !== patient.id) {
+        throw new AppError('Access denied: You can only view your own vitals', 403);
+      }
+      patientId = patient.id;
     }
 
     if (!patientId) {
       throw new AppError('patientId is required', 400);
     }
 
-    // Check authorization for Doctor/Caregiver
-    const isAuthorized = await this.checkAuthorization(userId, role, patientId);
-    if (!isAuthorized) {
-      throw new AppError('Forbidden: Not authorized to access this patient', 403);
-    }
+    await this.checkAuthorization(userId, role, patientId, false);
 
     // 6-month bound
     const sixMonthsAgo = new Date();
@@ -113,8 +68,8 @@ export class VitalService {
       where: {
         patientId,
         recordedAt: {
-          gte: sixMonthsAgo
-        }
+          gte: sixMonthsAgo,
+        },
       },
       include: {
         recordedBy: { select: { id: true, email: true, role: true } },
@@ -135,16 +90,15 @@ export class VitalService {
     if (role === Role.PATIENT) {
       const patient = await prisma.patient.findUnique({ where: { userId } });
       if (!patient) throw new AppError('Patient profile not found', 404);
-      patientId = patient.id; // Force own ID
+      if (data.patientId && data.patientId !== patient.id) {
+        throw new AppError('Access denied: You can only record vitals for yourself', 403);
+      }
+      patientId = patient.id;
     }
 
     if (!patientId) throw new AppError('patientId is required', 400);
 
-    // Verify Authorization for write
-    const isAuthorized = await this.checkAuthorization(userId, role, patientId);
-    if (!isAuthorized) {
-      throw new AppError('Forbidden: Not authorized to create vitals for this patient', 403);
-    }
+    await this.checkAuthorization(userId, role, patientId, true, Boolean(isViewOnly));
 
     const vital = await prisma.vital.create({
       data: {
@@ -167,7 +121,7 @@ export class VitalService {
     });
 
     // Run clinical alert detection asynchronously to not block response
-    import('./clinicalAlert.service').then(m => {
+    import('./clinicalAlert.service').then((m) => {
       m.ClinicalAlertService.evaluateVital(vital).catch(console.error);
     });
 

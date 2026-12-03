@@ -73,7 +73,7 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  
+
   // Email verification OTP states (Active when AUTH_CONFIG.EMAIL_VERIFICATION_ENABLED = true)
   const [otpCode, setOtpCode] = useState('');
   const [isOtpSent, setIsOtpSent] = useState(false);
@@ -439,7 +439,7 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
         <div className="flex items-center justify-between relative">
           {/* Connecting background line */}
           <div className="absolute top-1/2 left-8 right-8 -translate-y-1/2 h-1 bg-slate-100 dark:bg-slate-800 z-0" />
-          
+
           {/* Active filled line */}
           <div
             className="absolute top-1/2 left-8 -translate-y-1/2 h-1 bg-gradient-to-r from-[#00a896] to-teal-500 transition-all duration-500 z-0"
@@ -451,11 +451,10 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
           {/* STEP 1 NODE */}
           <div className="relative z-10 flex flex-col items-center group cursor-pointer" onClick={() => setCurrentStep(1)}>
             <div
-              className={`w-10 h-10 rounded-2xl flex items-center justify-center font-black text-xs transition-all duration-300 shadow-md ${
-                currentStep >= 1
-                  ? 'bg-[#00a896] text-white ring-4 ring-[#00a896]/20'
-                  : 'bg-white dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700'
-              }`}
+              className={`w-10 h-10 rounded-2xl flex items-center justify-center font-black text-xs transition-all duration-300 shadow-md ${currentStep >= 1
+                ? 'bg-[#00a896] text-white ring-4 ring-[#00a896]/20'
+                : 'bg-white dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700'
+                }`}
             >
               {currentStep > 1 ? <Check className="w-5 h-5 stroke-[3]" /> : '1'}
             </div>
@@ -473,15 +472,18 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
           <div
             className="relative z-10 flex flex-col items-center group cursor-pointer"
             onClick={() => {
-              if (fullName && phone) setCurrentStep(2);
+              if (currentStep >= 2) {
+                setCurrentStep(2);
+                return;
+              }
+              handleProceedToStep2();
             }}
           >
             <div
-              className={`w-10 h-10 rounded-2xl flex items-center justify-center font-black text-xs transition-all duration-300 shadow-md ${
-                currentStep >= 2
-                  ? 'bg-[#00a896] text-white ring-4 ring-[#00a896]/20'
-                  : 'bg-white dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700'
-              }`}
+              className={`w-10 h-10 rounded-2xl flex items-center justify-center font-black text-xs transition-all duration-300 shadow-md ${currentStep >= 2
+                ? 'bg-[#00a896] text-white ring-4 ring-[#00a896]/20'
+                : 'bg-white dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700'
+                }`}
             >
               {currentStep > 2 ? <Check className="w-5 h-5 stroke-[3]" /> : '2'}
             </div>
@@ -499,15 +501,31 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
           <div
             className="relative z-10 flex flex-col items-center group cursor-pointer"
             onClick={() => {
-              if (fullName && phone && email && password) setCurrentStep(3);
+              const step1Ok =
+                fullName.trim().length >= 2 &&
+                phone.replace(/[^0-9]/g, '').length >= 10 &&
+                (!dob || new Date(dob) <= new Date());
+              const step2Ok =
+                Boolean(email.trim()) &&
+                /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) &&
+                password.length >= 8 &&
+                password === confirmPassword &&
+                (!AUTH_CONFIG.EMAIL_VERIFICATION_ENABLED || isEmailVerified);
+
+              if (step1Ok && step2Ok) {
+                setCurrentStep(3);
+              } else if (currentStep === 1) {
+                handleProceedToStep2();
+              } else {
+                handleProceedToStep3();
+              }
             }}
           >
             <div
-              className={`w-10 h-10 rounded-2xl flex items-center justify-center font-black text-xs transition-all duration-300 shadow-md ${
-                currentStep >= 3
-                  ? 'bg-[#00a896] text-white ring-4 ring-[#00a896]/20'
-                  : 'bg-white dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700'
-              }`}
+              className={`w-10 h-10 rounded-2xl flex items-center justify-center font-black text-xs transition-all duration-300 shadow-md ${currentStep >= 3
+                ? 'bg-[#00a896] text-white ring-4 ring-[#00a896]/20'
+                : 'bg-white dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700'
+                }`}
             >
               3
             </div>

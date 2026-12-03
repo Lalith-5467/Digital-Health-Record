@@ -2,10 +2,27 @@ import { Request, Response, NextFunction } from 'express';
 import { Role, FamilyConnectionStatus } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { AppError } from '../middleware/errorHandler';
-import { CaregiverService } from '../services/caregiver.service';
+import { ClinicalAuthService, type PatientAccessOptions } from '../services/clinicalAuth.service';
+import { AiAssistantService, type AiLanguage, type AiResponseStyle } from '../services/aiAssistant.service';
 
-async function resolvePatientId(req: Request): Promise<string> {
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+const REPORT_EXT_OPTS: PatientAccessOptions = {
+  healthShareScopes: ['Reports', 'Medical Records'],
+  caregiverScope: 'healthRecords',
+};
+
+const GENERAL_EXT_OPTS: PatientAccessOptions = {
+  healthShareScopes: ['Basic Information', 'Medical Records'],
+  caregiverScope: 'careCoordination',
+};
+
+async function resolvePatientId(
+  req: Request,
+  options: PatientAccessOptions = GENERAL_EXT_OPTS
+): Promise<string> {
   const user = req.user!;
+  const isMutating = MUTATING_METHODS.has(req.method.toUpperCase());
   const explicit =
     (typeof req.query.patientId === 'string' && req.query.patientId) ||
     (req.body?.patientId && String(req.body.patientId)) ||
@@ -20,16 +37,24 @@ async function resolvePatientId(req: Request): Promise<string> {
     return p.id;
   }
 
-  if (user.role === Role.CAREGIVER) {
-    if (!explicit) throw new AppError('patientId is required for caregiver access', 400);
-    await CaregiverService.validateCaregiverAccess(user.id, user.role, explicit);
-    return explicit;
-  }
-
-  if (user.role === Role.DOCTOR || user.role === Role.NURSE || user.role === Role.ADMIN || user.role === Role.SUPER_ADMIN) {
-    if (explicit) return explicit;
-    const own = await prisma.patient.findUnique({ where: { userId: user.id } });
-    if (own) return own.id;
+  if (
+    user.role === Role.CAREGIVER ||
+    user.role === Role.DOCTOR ||
+    user.role === Role.NURSE ||
+    user.role === Role.ADMIN ||
+    user.role === Role.SUPER_ADMIN
+  ) {
+    if (explicit) {
+      await ClinicalAuthService.assertPatientAccess(user, explicit, {
+        ...options,
+        isWrite: options.isWrite ?? isMutating,
+      });
+      return explicit;
+    }
+    if (user.role !== Role.CAREGIVER) {
+      const own = await prisma.patient.findUnique({ where: { userId: user.id } });
+      if (own) return own.id;
+    }
     throw new AppError('patientId is required', 400);
   }
 
@@ -166,6 +191,13 @@ export const createFamilySharedItem = async (req: Request, res: Response, next: 
     if (!connectionId || !itemType || !itemId) {
       throw new AppError('connectionId, itemType, and itemId are required', 400);
     }
+    const conn = await prisma.familyConnection.findFirst({
+      where: { id: String(connectionId), patientId },
+      select: { id: true },
+    });
+    if (!conn) {
+      throw new AppError('Family connection not found for this patient', 404);
+    }
     const created = await prisma.familySharedItem.create({
       data: {
         patientId,
@@ -270,7 +302,7 @@ export const createHospitalReview = async (req: Request, res: Response, next: Ne
 // ==========================================
 export const getLabTestBookings = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, REPORT_EXT_OPTS);
     const list = await prisma.labTestBooking.findMany({
       where: { patientId },
       orderBy: { createdAt: 'desc' },
@@ -283,7 +315,7 @@ export const getLabTestBookings = async (req: Request, res: Response, next: Next
 
 export const createLabTestBooking = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, REPORT_EXT_OPTS);
     const { testName, category, labName, collectionType, scheduledDate, scheduledTime, price, notes } = req.body;
     if (!testName) throw new AppError('testName is required', 400);
 
@@ -412,7 +444,7 @@ export const updateSanitationBooking = async (req: Request, res: Response, next:
 // ==========================================
 export const getReportInsights = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, REPORT_EXT_OPTS);
     const list = await prisma.reportInsight.findMany({
       where: { patientId },
       include: { medicalRecord: { select: { id: true, title: true, recordDate: true, type: true } } },
@@ -426,9 +458,19 @@ export const getReportInsights = async (req: Request, res: Response, next: NextF
 
 export const createReportInsight = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const patientId = await resolvePatientId(req);
+    const patientId = await resolvePatientId(req, REPORT_EXT_OPTS);
     const { medicalRecordId, title, category, summary, priority, metrics } = req.body;
     if (!title || !summary) throw new AppError('title and summary are required', 400);
+
+    if (medicalRecordId) {
+      const ownedRecord = await prisma.medicalRecord.findFirst({
+        where: { id: String(medicalRecordId), patientId },
+        select: { id: true },
+      });
+      if (!ownedRecord) {
+        throw new AppError('Forbidden: Referenced medicalRecordId does not belong to this patient', 403);
+      }
+    }
 
     const created = await prisma.reportInsight.create({
       data: {
@@ -625,6 +667,36 @@ export const deleteSavedHealthNote = async (req: Request, res: Response, next: N
     if (!existing) throw new AppError('Health note not found', 404);
     await prisma.savedHealthNote.delete({ where: { id } });
     res.status(200).json({ success: true, message: 'Health note deleted' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const AI_STYLES = new Set<AiResponseStyle>(['Simple', 'Detailed', 'Professional']);
+const AI_LANGUAGES = new Set<AiLanguage>(['English', 'Tamil', 'Hindi']);
+
+export const respondToAiQuery = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const opts = req.user?.role === Role.PATIENT ? GENERAL_EXT_OPTS : REPORT_EXT_OPTS;
+    const patientId = await resolvePatientId(req, opts);
+    const { message, responseStyle, language, medicalRecordId, conversationHistory } = req.body || {};
+
+    const style: AiResponseStyle = AI_STYLES.has(responseStyle) ? responseStyle : 'Simple';
+    const lang: AiLanguage = AI_LANGUAGES.has(language) ? language : 'English';
+    const recordId =
+      typeof medicalRecordId === 'string' && medicalRecordId.trim()
+        ? medicalRecordId.trim()
+        : undefined;
+
+    const result = await AiAssistantService.generateGroundedResponse(patientId, {
+      message: typeof message === 'string' ? message : '',
+      responseStyle: style,
+      language: lang,
+      medicalRecordId: recordId,
+      conversationHistory: Array.isArray(conversationHistory) ? conversationHistory : undefined,
+    });
+
+    res.status(200).json({ success: true, data: result });
   } catch (err) {
     next(err);
   }

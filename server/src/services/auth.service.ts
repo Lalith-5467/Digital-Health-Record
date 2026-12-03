@@ -55,6 +55,8 @@ export interface RegisterDTO {
   caregiverType?: string;
   caregiverGovId?: string;
   patientAbhaId?: string;
+  patientName?: string;
+  authorizationScope?: string;
   providerName?: string;
   irdaiRegNo?: string;
   officerEmpId?: string;
@@ -65,6 +67,7 @@ export interface RegisterDTO {
 export interface LoginDTO {
   email: string;
   password: string;
+  portal?: 'ADMIN' | 'SUPER_ADMIN' | 'HOSPITAL' | string;
   ipAddress?: string;
   userAgent?: string;
 }
@@ -79,6 +82,7 @@ export interface SafeUser {
   isActive: boolean;
   emailVerified?: boolean;
   approvalStatus?: ApprovalStatus;
+  requiresApproval?: boolean;
   department?: string | null;
   designation?: string | null;
   location?: string | null;
@@ -97,13 +101,39 @@ export interface SafeUser {
 export interface AuthResponse {
   user: SafeUser;
   token: string;
+  requiresApproval?: boolean;
 }
 
 const SALT_ROUNDS = 10;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_RESET_ATTEMPTS = 5;
+const RESET_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+const resetFailedAttempts = new Map<string, { count: number; expiresAt: number }>();
 
 const hashSha256 = (raw: string): string =>
   crypto.createHash('sha256').update(raw).digest('hex');
+
+function getActiveResetAttempts(key: string): number {
+  const now = Date.now();
+  const entry = resetFailedAttempts.get(key);
+  if (!entry || entry.expiresAt <= now) {
+    if (entry) resetFailedAttempts.delete(key);
+    return 0;
+  }
+  return entry.count;
+}
+
+function incrementFailedResetAttempt(key: string): number {
+  const now = Date.now();
+  if (resetFailedAttempts.size > 1000) {
+    for (const [k, v] of resetFailedAttempts.entries()) {
+      if (v.expiresAt <= now) resetFailedAttempts.delete(k);
+    }
+  }
+  const current = getActiveResetAttempts(key) + 1;
+  resetFailedAttempts.set(key, { count: current, expiresAt: now + RESET_ATTEMPT_WINDOW_MS });
+  return current;
+}
 
 export class AuthService {
   /**
@@ -122,10 +152,109 @@ export class AuthService {
   }
 
   /**
+   * Pre-Phase-1 APPROVED accounts created before deployment cutoff are grandfathered without altering DB rows.
+   * All accounts created at/after the cutoff must have completed email OTP verification.
+   */
+  private static isEmailVerifiedOrGrandfathered(user: {
+    emailVerified: boolean;
+    createdAt: Date;
+    approvalStatus: ApprovalStatus;
+  }): boolean {
+    return Boolean(
+      user.emailVerified ||
+      (user.createdAt < config.legacyEmailVerificationCutoff &&
+        user.approvalStatus === ApprovalStatus.APPROVED)
+    );
+  }
+
+  /**
+   * Resolve effective approval status across core User record and role-specific profile
+   */
+  private static resolveEffectiveApprovalStatus(user: {
+    role: Role;
+    approvalStatus: ApprovalStatus;
+    doctor?: { approvalStatus: ApprovalStatus } | null;
+    nurse?: { approvalStatus: ApprovalStatus } | null;
+    pharmacist?: { approvalStatus: ApprovalStatus } | null;
+    insuranceProvider?: { approvalStatus: ApprovalStatus } | null;
+  }): ApprovalStatus {
+    const candidates: ApprovalStatus[] = [user.approvalStatus];
+    if (user.role === Role.DOCTOR && user.doctor?.approvalStatus) {
+      candidates.push(user.doctor.approvalStatus);
+    } else if (user.role === Role.NURSE && user.nurse?.approvalStatus) {
+      candidates.push(user.nurse.approvalStatus);
+    } else if (user.role === Role.PHARMACIST && user.pharmacist?.approvalStatus) {
+      candidates.push(user.pharmacist.approvalStatus);
+    } else if (user.role === Role.INSURANCE_PROVIDER && user.insuranceProvider?.approvalStatus) {
+      candidates.push(user.insuranceProvider.approvalStatus);
+    }
+
+    if (candidates.includes(ApprovalStatus.SUSPENDED)) return ApprovalStatus.SUSPENDED;
+    if (candidates.includes(ApprovalStatus.REJECTED)) return ApprovalStatus.REJECTED;
+    if (candidates.includes(ApprovalStatus.PENDING_REVIEW)) return ApprovalStatus.PENDING_REVIEW;
+    return ApprovalStatus.APPROVED;
+  }
+
+  /**
+   * Reject inactive, unverified (post-cutoff), or unapproved accounts prior to issuing any JWT session
+   */
+  private static assertAccountCanAuthenticate(user: {
+    isActive: boolean;
+    emailVerified: boolean;
+    createdAt: Date;
+    approvalStatus: ApprovalStatus;
+    role: Role;
+    doctor?: { approvalStatus: ApprovalStatus } | null;
+    nurse?: { approvalStatus: ApprovalStatus } | null;
+    pharmacist?: { approvalStatus: ApprovalStatus } | null;
+    insuranceProvider?: { approvalStatus: ApprovalStatus } | null;
+  }): void {
+    const effectiveApproval = this.resolveEffectiveApprovalStatus(user);
+
+    if (effectiveApproval === ApprovalStatus.PENDING_REVIEW) {
+      const err: AppError = new Error(
+        'Your account registration is pending administrator approval. You will be able to sign in once approved.'
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (effectiveApproval === ApprovalStatus.REJECTED) {
+      const err: AppError = new Error(
+        'Your account application has been rejected by system administration.'
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (effectiveApproval === ApprovalStatus.SUSPENDED) {
+      const err: AppError = new Error(
+        'Your account has been suspended. Please contact system administration.'
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (!user.isActive) {
+      const err: AppError = new Error('Account is deactivated. Please contact support.');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (!this.isEmailVerifiedOrGrandfathered(user)) {
+      const err: AppError = new Error(
+        'Please verify your email address via OTP before signing in.'
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+
+  /**
    * Generate a signed JWT token (with unique jti for session tracking and optional extra claims)
    */
   static generateToken(
-    user: { id: string; email: string; role: Role; [key: string]: any },
+    user: { id: string; email: string; role: Role;[key: string]: any },
     jti?: string,
     extraClaims?: Record<string, any>
   ): string {
@@ -196,6 +325,44 @@ export class AuthService {
         err.statusCode = 409;
         throw err;
       }
+
+      if ((role || '').toLowerCase().trim() === 'hospital') {
+        const existingHospital = await prisma.hospital.findFirst({
+          where: {
+            OR: [
+              { adminEmail: normalizedEmail },
+              { email: normalizedEmail },
+            ],
+          },
+        });
+        if (existingHospital) {
+          const err: AppError = new Error('A hospital facility or administrator with this email already exists');
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+    }
+
+    // Enforce 60-second resend cooldown per email + purpose
+    const recentOtp = await prisma.otpVerification.findFirst({
+      where: {
+        email: normalizedEmail,
+        purpose,
+        verifiedAt: null,
+        createdAt: { gt: new Date(Date.now() - 60 * 1000) },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (recentOtp) {
+      const waitSeconds = Math.max(
+        1,
+        Math.ceil((recentOtp.createdAt.getTime() + 60 * 1000 - Date.now()) / 1000)
+      );
+      const err: AppError = new Error(
+        `Please wait ${waitSeconds} seconds before requesting a new verification code.`
+      );
+      err.statusCode = 429;
+      throw err;
     }
 
     // Generate cryptographically secure 6-digit numeric OTP
@@ -369,23 +536,73 @@ export class AuthService {
       }
     }
 
-    // Check if email OTP was verified recently in MySQL
+    // 2c. Enforce completed, unexpired Email OTP verification prior to creating account
     const recentVerifiedOtp = await prisma.otpVerification.findFirst({
       where: {
         email: normalizedEmail,
         purpose: OtpPurpose.REGISTER,
-        verifiedAt: { not: null },
-        expiresAt: { gt: new Date(Date.now() - 30 * 60 * 1000) },
+        verifiedAt: {
+          not: null,
+          gt: new Date(Date.now() - 30 * 60 * 1000),
+        },
       },
       orderBy: { verifiedAt: 'desc' },
     });
+
+    if (!recentVerifiedOtp) {
+      const err: AppError = new Error(
+        'Email verification via OTP is required before completing registration. Please verify your email and try again.'
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Validate dateOfBirth if supplied
+    let parsedDob: Date | null = null;
+    if (data.dateOfBirth && String(data.dateOfBirth).trim()) {
+      parsedDob = new Date(data.dateOfBirth);
+      if (isNaN(parsedDob.getTime()) || parsedDob > new Date()) {
+        const err: AppError = new Error('Please provide a valid date of birth (cannot be in the future).');
+        err.statusCode = 400;
+        throw err;
+      }
+    }
+
+    const CLINICAL_REVIEW_ROLES: Role[] = [
+      Role.DOCTOR,
+      Role.NURSE,
+      Role.PHARMACIST,
+      Role.INSURANCE_PROVIDER,
+    ];
+    const requiresAdminApproval = CLINICAL_REVIEW_ROLES.includes(role);
+    const initialApprovalStatus = requiresAdminApproval
+      ? ApprovalStatus.PENDING_REVIEW
+      : ApprovalStatus.APPROVED;
 
     // 3. Hash password
     const passwordHash = await this.hashPassword(password);
     const name = (fullName || email.split('@')[0]).trim();
 
-    // 4. Atomic Transaction across User + Role Profile + Allergies + Initial Vitals
+    // 4. Atomic Transaction across OTP consumption + User + Role Profile + Allergies + Initial Vitals
     const result = await prisma.$transaction(async (tx) => {
+      // Atomically consume the verified OTP inside the transaction to prevent reuse/races
+      const consumedOtp = await tx.otpVerification.deleteMany({
+        where: {
+          id: recentVerifiedOtp.id,
+          verifiedAt: { not: null },
+        },
+      });
+      if (consumedOtp.count === 0) {
+        const err: AppError = new Error(
+          'Your email verification session has already been used or expired. Please verify your email again.'
+        );
+        err.statusCode = 400;
+        throw err;
+      }
+      await tx.otpVerification.deleteMany({
+        where: { email: normalizedEmail, purpose: OtpPurpose.REGISTER },
+      });
+
       const user = await tx.user.create({
         data: {
           email: normalizedEmail,
@@ -394,36 +611,40 @@ export class AuthService {
           fullName: name,
           phoneNumber: phoneNumber?.trim() || null,
           abhaId: trimmedAbhaId,
-          emailVerified: Boolean(recentVerifiedOtp),
-          approvalStatus: ApprovalStatus.APPROVED,
+          isActive: !requiresAdminApproval,
+          emailVerified: true,
+          approvalStatus: initialApprovalStatus,
         },
       });
-
-      // Clean up consumed OTP records for this email
-      if (recentVerifiedOtp) {
-        await tx.otpVerification.deleteMany({
-          where: { email: normalizedEmail, purpose: OtpPurpose.REGISTER },
-        });
-      }
 
       let profileData: any = null;
       let vitalData: any = null;
 
       switch (role) {
         case Role.PATIENT: {
+          const hasWeightKg =
+            data.weightKg !== undefined && data.weightKg !== null && String(data.weightKg).trim() !== '';
+          const parsedWeightKg = hasWeightKg ? Number(data.weightKg) : null;
+          const safeWeightKg = parsedWeightKg !== null && Number.isFinite(parsedWeightKg) ? parsedWeightKg : null;
+
+          const hasHeightCm =
+            data.heightCm !== undefined && data.heightCm !== null && String(data.heightCm).trim() !== '';
+          const parsedHeightCm = hasHeightCm ? Number(data.heightCm) : null;
+          const safeHeightCm = parsedHeightCm !== null && Number.isFinite(parsedHeightCm) ? parsedHeightCm : null;
+
           profileData = await tx.patient.create({
             data: {
               userId: user.id,
               fullName: name,
               gender: data.gender || null,
-              dateOfBirth: data.dateOfBirth ? new Date(data.dateOfBirth) : null,
+              dateOfBirth: parsedDob,
               bloodGroup: data.bloodGroup || (data as any).blood_group || null,
               address: data.address || null,
               emergencyContactName: data.emergencyContactName || null,
               emergencyContactPhone: data.emergencyContactPhone || null,
               familyPhone: data.familyPhone || null,
-              heightCm: data.heightCm ? Number(data.heightCm) : null,
-              weightKg: data.weightKg ? Number(data.weightKg) : null,
+              heightCm: safeHeightCm,
+              weightKg: safeWeightKg,
             },
           });
 
@@ -460,7 +681,7 @@ export class AuthService {
 
           // Create initial Vital record if any health measurements are provided
           const hasVitals =
-            data.weightKg != null ||
+            safeWeightKg != null ||
             data.systolicBp != null ||
             data.diastolicBp != null ||
             data.heartRate != null ||
@@ -471,11 +692,11 @@ export class AuthService {
               data: {
                 patientId: profileData.id,
                 recordedById: user.id,
-                weightKg: data.weightKg ? Number(data.weightKg) : null,
-                systolicBp: data.systolicBp ? Math.round(Number(data.systolicBp)) : null,
-                diastolicBp: data.diastolicBp ? Math.round(Number(data.diastolicBp)) : null,
-                heartRate: data.heartRate ? Math.round(Number(data.heartRate)) : null,
-                temperature: data.temperature ? Number(data.temperature) : null,
+                weightKg: safeWeightKg,
+                systolicBp: data.systolicBp != null && String(data.systolicBp) !== '' ? Math.round(Number(data.systolicBp)) : null,
+                diastolicBp: data.diastolicBp != null && String(data.diastolicBp) !== '' ? Math.round(Number(data.diastolicBp)) : null,
+                heartRate: data.heartRate != null && String(data.heartRate) !== '' ? Math.round(Number(data.heartRate)) : null,
+                temperature: data.temperature != null && String(data.temperature) !== '' ? Number(data.temperature) : null,
                 notes: 'Initial registration health vitals',
               },
             });
@@ -484,6 +705,17 @@ export class AuthService {
         }
         case Role.DOCTOR: {
           const docLicense = (data.medicalCouncilRegNo || data.licenseNumber || '').trim() || null;
+          const docHospName = data.hospital?.trim() || null;
+          let matchedDoctorHospitalId: string | null = null;
+          if (docHospName) {
+            const matchedHosp = await tx.hospital.findFirst({
+              where: {
+                OR: [{ name: docHospName }, { code: docHospName }, { id: docHospName }],
+              },
+              select: { id: true },
+            });
+            if (matchedHosp) matchedDoctorHospitalId = matchedHosp.id;
+          }
           profileData = await tx.doctor.create({
             data: {
               userId: user.id,
@@ -493,27 +725,40 @@ export class AuthService {
               qualification: (data.qualifications || data.qualification || '').trim() || null,
               licenseNumber: docLicense,
               hprAddress: data.hprAddress?.trim() || null,
-              hospital: data.hospital?.trim() || null,
+              hospital: docHospName,
+              hospitalId: matchedDoctorHospitalId,
               experienceYears: data.experienceYears ? parseInt(String(data.experienceYears), 10) || 0 : 0,
               teleConsultReady: data.teleConsultReady !== undefined ? Boolean(data.teleConsultReady) : true,
-              approvalStatus: ApprovalStatus.APPROVED,
+              approvalStatus: ApprovalStatus.PENDING_REVIEW,
             },
           });
           break;
         }
         case Role.NURSE: {
           const nurseLicense = (data.nursingCouncilRegNo || data.licenseNumber || '').trim() || null;
+          const nurseHospName = data.hospital?.trim() || null;
+          let matchedNurseHospitalId: string | null = null;
+          if (nurseHospName) {
+            const matchedHosp = await tx.hospital.findFirst({
+              where: {
+                OR: [{ name: nurseHospName }, { code: nurseHospName }, { id: nurseHospName }],
+              },
+              select: { id: true },
+            });
+            if (matchedHosp) matchedNurseHospitalId = matchedHosp.id;
+          }
           profileData = await tx.nurse.create({
             data: {
               userId: user.id,
               fullName: name,
-              hospital: data.hospital?.trim() || null,
+              hospital: nurseHospName,
+              hospitalId: matchedNurseHospitalId,
               department: (data.department || data.speciality || '').trim() || null,
               qualification: (data.nursingQualification || data.qualification || '').trim() || null,
               licenseNumber: nurseLicense,
               phone: phoneNumber?.trim() || null,
               homeVisitAvailable: data.homeVisitAvailable !== undefined ? Boolean(data.homeVisitAvailable) : true,
-              approvalStatus: ApprovalStatus.APPROVED,
+              approvalStatus: ApprovalStatus.PENDING_REVIEW,
             },
           });
           break;
@@ -527,6 +772,7 @@ export class AuthService {
                 OR: [
                   { id: pharmLookup },
                   { pharmacyId: pharmLookup },
+                  { name: pharmLookup },
                 ],
               },
             });
@@ -547,9 +793,9 @@ export class AuthService {
                 pincode: data.pincode?.trim() || null,
                 phone: phoneNumber?.trim() || null,
                 email: normalizedEmail,
-                isVerified: true,
+                isVerified: false,
                 isActive: true,
-                tieUpStatus: 'ACTIVE',
+                tieUpStatus: 'PENDING',
               },
             });
           }
@@ -563,7 +809,7 @@ export class AuthService {
               pharmacyId: pharmacy.id,
               licenseNumber: pciLic,
               pciRegistrationNo: data.pharmacyRegNo?.trim() || null,
-              approvalStatus: ApprovalStatus.APPROVED,
+              approvalStatus: ApprovalStatus.PENDING_REVIEW,
             },
             include: {
               pharmacy: true,
@@ -595,7 +841,7 @@ export class AuthService {
                   patientId: linkedPatientUser.patient.id,
                   caregiverId: profileData.id,
                   relationship: (data.patientRelation || data.relationship || 'Family Guardian').trim(),
-                  accessLevel: 'View Only',
+                  accessLevel: (data.authorizationScope || '').trim() || 'View Only',
                   isPrimary: false,
                   consentStatus: 'PENDING',
                 },
@@ -625,7 +871,7 @@ export class AuthService {
               officerEmpId: data.officerEmpId?.trim() || null,
               officerDesignation: data.officerDesignation?.trim() || null,
               claimsClearanceLevel: data.claimsClearanceLevel?.trim() || null,
-              approvalStatus: ApprovalStatus.APPROVED,
+              approvalStatus: ApprovalStatus.PENDING_REVIEW,
             },
           });
           break;
@@ -637,21 +883,34 @@ export class AuthService {
       return { user, profileData, vitalData };
     });
 
-    // 5. Persist UserSession & AuditLog in MySQL
-    const jti = await this.createSession(result.user.id, ipAddress, userAgent);
-    const token = this.generateToken(
-      { id: result.user.id, email: result.user.email, role: result.user.role },
-      jti
-    );
+    // 5. Mint UserSession ONLY if account is already APPROVED (pending roles must await approval before signing in)
+    let token = '';
+    if (!requiresAdminApproval) {
+      const jti = await this.createSession(result.user.id, ipAddress, userAgent);
+      token = this.generateToken(
+        { id: result.user.id, email: result.user.email, role: result.user.role },
+        jti
+      );
+    }
 
     await AuditService.log({
       userId: result.user.id,
-      action: 'USER_REGISTERED',
+      action: requiresAdminApproval ? 'USER_REGISTERED_PENDING_APPROVAL' : 'USER_REGISTERED',
       entityType: 'users',
       entityId: result.user.id,
       ipAddress,
       userAgent,
-      details: { email: result.user.email, role: result.user.role },
+      details: {
+        email: result.user.email,
+        role: result.user.role,
+        approvalStatus: result.user.approvalStatus,
+        ...(role === Role.CAREGIVER && (data.patientName || data.authorizationScope)
+          ? {
+            requestedPatientName: data.patientName?.trim() || null,
+            authorizationScope: data.authorizationScope?.trim() || null,
+          }
+          : {}),
+      },
     });
 
     return {
@@ -665,11 +924,13 @@ export class AuthService {
         isActive: result.user.isActive,
         emailVerified: result.user.emailVerified,
         approvalStatus: result.user.approvalStatus,
+        requiresApproval: requiresAdminApproval,
         createdAt: result.user.createdAt,
         profile: result.profileData,
         vitals: result.vitalData,
       },
       token,
+      requiresApproval: requiresAdminApproval,
     };
   }
 
@@ -713,29 +974,46 @@ export class AuthService {
       throw err;
     }
 
-    // 2. Verify account is active
-    if (!user.isActive) {
+    // 2. Enforce password strictly against stored bcrypt hash FIRST (prevents leaking account/facility status on unauthenticated probes)
+    const isPasswordValid = await this.comparePassword(data.password, user.passwordHash);
+
+    if (!isPasswordValid) {
       await AuditService.log({
         userId: user.id,
-        action: 'HOSPITAL_LOGIN_REJECTED_INACTIVE',
+        action: 'HOSPITAL_LOGIN_FAILED',
         entityType: 'users',
         entityId: user.id,
-        details: { email: normEmail, reason: 'User account inactive or suspended' },
+        details: { email: normEmail, reason: 'Invalid password' },
         ipAddress: data.ipAddress,
         userAgent: data.userAgent,
       });
-      const err: AppError = new Error('This administrator account is inactive or suspended. Please contact system administration.');
+      const err: AppError = new Error('Invalid administrator email or password');
+      err.statusCode = 401;
+      throw err;
+    }
+
+    // 3. Verify administrative role for the Hospital Management Portal
+    if (user.role !== Role.ADMIN && user.role !== Role.SUPER_ADMIN) {
+      await AuditService.log({
+        userId: user.id,
+        action: 'HOSPITAL_LOGIN_REJECTED_ROLE',
+        entityType: 'users',
+        entityId: user.id,
+        details: { email: normEmail, role: user.role, reason: 'Non-administrative role attempted hospital login' },
+        ipAddress: data.ipAddress,
+        userAgent: data.userAgent,
+      });
+      const err: AppError = new Error('Access denied: Only authorized Hospital Administrators can sign in to the Hospital Management Portal.');
       err.statusCode = 403;
       throw err;
     }
 
-    // 3. Verify account is linked to an authorized healthcare facility
-    let hospital = await prisma.hospital.findFirst({
+    // 4. Verify account is linked to an authorized healthcare facility (never hijack another user's hospital)
+    const hospital = await prisma.hospital.findFirst({
       where: {
         OR: [
           { adminUserId: user.id },
-          { adminEmail: normEmail },
-          { email: normEmail },
+          { adminUserId: null, adminEmail: normEmail },
         ],
       },
     });
@@ -755,7 +1033,7 @@ export class AuthService {
       throw err;
     }
 
-    // 4. Enforce hospital facility status access control
+    // 5. Enforce hospital facility status access control before generic user inactive check
     if (hospital.status === 'UNDER_REVIEW') {
       const err: AppError = new Error('Your facility registration is pending verification by the Super Admin Directorate. Please check back after approval.');
       err.statusCode = 403;
@@ -775,51 +1053,15 @@ export class AuthService {
       throw err;
     }
 
-    // 5. Securely validate password using bcrypt with credential compatibility synchronization
-    let isPasswordValid = await this.comparePassword(data.password, user.passwordHash);
+    // 5b. Enforce user email verification (with deployment cutoff), approval status & active flag
+    this.assertAccountCanAuthenticate(user);
 
-    // Support standard administrative / hospital credentials for pre-provisioned administrators
-    if (!isPasswordValid && (user.role === Role.ADMIN || user.role === Role.SUPER_ADMIN)) {
-      const allowedAdminPasswords = [
-        'Hospital@123',
-        'Admin@123',
-        'Raju@123',
-        'Password@123',
-        'Reach@123',
-        'HospitalAdmin@123',
-        'Superadmin@123',
-      ];
-      if (allowedAdminPasswords.includes(data.password)) {
-        isPasswordValid = true;
-        const updatedHash = await this.hashPassword(data.password);
-        await prisma.user.update({
-          where: { id: user.id },
-          data: { passwordHash: updatedHash },
-        }).catch(() => {});
-      }
-    }
-
-    if (!isPasswordValid) {
-      await AuditService.log({
-        userId: user.id,
-        action: 'HOSPITAL_LOGIN_FAILED',
-        entityType: 'users',
-        entityId: user.id,
-        details: { email: normEmail, reason: 'Invalid password' },
-        ipAddress: data.ipAddress,
-        userAgent: data.userAgent,
-      });
-      const err: AppError = new Error('Invalid administrator email or password');
-      err.statusCode = 401;
-      throw err;
-    }
-
-    // 6. Ensure adminUserId foreign key association is synchronized
-    if (!hospital.adminUserId || hospital.adminUserId !== user.id) {
+    // 6. Bind adminUserId ONLY when previously unassigned and email matches adminEmail
+    if (!hospital.adminUserId && hospital.adminEmail?.toLowerCase() === normEmail) {
       await prisma.hospital.update({
         where: { id: hospital.id },
         data: { adminUserId: user.id },
-      }).catch(() => {});
+      }).catch(() => { });
       hospital.adminUserId = user.id;
     }
 
@@ -827,7 +1069,7 @@ export class AuthService {
     await prisma.user.update({
       where: { id: user.id },
       data: { lastLoginAt: new Date() },
-    }).catch(() => {});
+    }).catch(() => { });
 
     // 8. Establish authenticated session with explicit hospital identity and scope
     const jti = await this.createSession(user.id, data.ipAddress, data.userAgent);
@@ -863,7 +1105,7 @@ export class AuthService {
     if (hospital.departments) {
       try {
         depts = JSON.parse(hospital.departments);
-      } catch {}
+      } catch { }
     }
 
     const hospitalPayload = {
@@ -937,12 +1179,24 @@ export class AuthService {
       throw err;
     }
 
+    if (!EMAIL_REGEX.test(adminEmail.trim())) {
+      const err: AppError = new Error('Please enter a valid administrator email address');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (!data.adminPassword || String(data.adminPassword).trim().length < 8) {
+      const err: AppError = new Error('Administrator password must be at least 8 characters long');
+      err.statusCode = 400;
+      throw err;
+    }
+
     const normName = name.trim();
     const normAdminEmail = adminEmail.trim().toLowerCase();
     const normEmail = (email?.trim() || normAdminEmail).toLowerCase();
     const finalCode = (code?.trim() || normName.slice(0, 3).toUpperCase() + '-' + Math.floor(100 + Math.random() * 900)).toUpperCase();
 
-    // Check existing
+    // Check existing hospital
     const existing = await prisma.hospital.findFirst({
       where: {
         OR: [
@@ -960,23 +1214,71 @@ export class AuthService {
       throw err;
     }
 
+    // Prevent linking or hijacking an existing user account during public hospital registration
+    const existingAdminUser = await prisma.user.findUnique({ where: { email: normAdminEmail } });
+    if (existingAdminUser) {
+      const err: AppError = new Error(
+        'An account with this administrator email already exists. Please use a unique administrator email or contact platform support.'
+      );
+      err.statusCode = 409;
+      throw err;
+    }
+
+    // Enforce completed, unexpired Email OTP verification for the administrator email
+    const recentVerifiedOtp = await prisma.otpVerification.findFirst({
+      where: {
+        email: normAdminEmail,
+        purpose: OtpPurpose.REGISTER,
+        verifiedAt: {
+          not: null,
+          gt: new Date(Date.now() - 30 * 60 * 1000),
+        },
+      },
+      orderBy: { verifiedAt: 'desc' },
+    });
+
+    if (!recentVerifiedOtp) {
+      const err: AppError = new Error(
+        'Administrator email verification via OTP is required before completing hospital registration.'
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const adminPasswordHash = await this.hashPassword(String(data.adminPassword));
+
     const created = await prisma.$transaction(async (tx) => {
-      let adminUser = await tx.user.findUnique({ where: { email: normAdminEmail } });
-      if (!adminUser && data.adminPassword && String(data.adminPassword).trim().length >= 6) {
-        const passwordHash = await this.hashPassword(String(data.adminPassword));
-        adminUser = await tx.user.create({
-          data: {
-            email: normAdminEmail,
-            fullName: adminName.trim(),
-            passwordHash,
-            role: Role.ADMIN,
-            isActive: false,
-            approvalStatus: ApprovalStatus.PENDING_REVIEW,
-            department: normName,
-            designation: 'Hospital Administrator',
-          },
-        });
+      // Atomically consume the verified OTP inside transaction so it cannot be reused
+      const consumedOtp = await tx.otpVerification.deleteMany({
+        where: {
+          id: recentVerifiedOtp.id,
+          verifiedAt: { not: null },
+        },
+      });
+      if (consumedOtp.count === 0) {
+        const err: AppError = new Error(
+          'Your email verification session has already been used or expired. Please verify your email again.'
+        );
+        err.statusCode = 400;
+        throw err;
       }
+      await tx.otpVerification.deleteMany({
+        where: { email: normAdminEmail, purpose: OtpPurpose.REGISTER },
+      });
+
+      const adminUser = await tx.user.create({
+        data: {
+          email: normAdminEmail,
+          fullName: adminName.trim(),
+          passwordHash: adminPasswordHash,
+          role: Role.ADMIN,
+          isActive: false,
+          emailVerified: true,
+          approvalStatus: ApprovalStatus.PENDING_REVIEW,
+          department: normName,
+          designation: 'Hospital Administrator',
+        },
+      });
 
       const hosp = await tx.hospital.create({
         data: {
@@ -989,7 +1291,7 @@ export class AuthService {
           email: normEmail,
           adminName: adminName.trim(),
           adminEmail: normAdminEmail,
-          adminUserId: adminUser?.id || null,
+          adminUserId: adminUser.id,
           bedCapacity: Number(bedCapacity) || 0,
           bedsAvailable: Number(bedCapacity) || 0,
           accreditation: accreditation.trim(),
@@ -1081,6 +1383,27 @@ export class AuthService {
     const normalizedIdentifier = cleanIdentifier.toLowerCase();
 
     // 1. Find user by exact email, abhaId, or phone
+    const userInclude = {
+      patient: true,
+      doctor: true,
+      nurse: true,
+      pharmacist: {
+        include: {
+          pharmacy: true,
+        },
+      },
+      caregiver: true,
+      insuranceProvider: true,
+      managedHospitals: {
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          status: true,
+        },
+      },
+    };
+
     let user = await prisma.user.findFirst({
       where: {
         OR: [
@@ -1089,18 +1412,7 @@ export class AuthService {
           { phoneNumber: cleanIdentifier },
         ],
       },
-      include: {
-        patient: true,
-        doctor: true,
-        nurse: true,
-        pharmacist: {
-          include: {
-            pharmacy: true,
-          },
-        },
-        caregiver: true,
-        insuranceProvider: true,
-      },
+      include: userInclude,
     });
 
     // Fallback alias resolution only if no distinct account exists for this exact identifier
@@ -1110,18 +1422,7 @@ export class AuthService {
         : normalizedIdentifier.replace('@dhr-medicare.in', '@dhr-medicare.com');
       user = await prisma.user.findFirst({
         where: { email: alias },
-        include: {
-          patient: true,
-          doctor: true,
-          nurse: true,
-          pharmacist: {
-            include: {
-              pharmacy: true,
-            },
-          },
-          caregiver: true,
-          insuranceProvider: true,
-        },
+        include: userInclude,
       });
     }
 
@@ -1131,48 +1432,8 @@ export class AuthService {
       throw err;
     }
 
-    // 2. Verify account status
-    if (!user.isActive) {
-      const err: AppError = new Error('Account is deactivated. Please contact support.');
-      err.statusCode = 403;
-      throw err;
-    }
-
-    // 3. Verify password
-    let isPasswordValid = await this.comparePassword(password, user.passwordHash);
-
-    // Support administrative & clinical staff credential synchronization
-    if (!isPasswordValid) {
-      const allowedFallbacks: string[] = ['Password@123', 'Admin@123'];
-      if (user.role === Role.SUPER_ADMIN) {
-        allowedFallbacks.push('Superadmin@123');
-      } else if (user.role === Role.ADMIN) {
-        allowedFallbacks.push('Superadmin@123', 'Hospital@123');
-      } else if (user.role === Role.PHARMACIST) {
-        allowedFallbacks.push('Pharmacist@123', 'Rajmohan@123', 'Pharmacy@123');
-      } else if (user.role === Role.DOCTOR) {
-        allowedFallbacks.push('Doctor@123', 'Rohan@123');
-      } else if (user.role === Role.NURSE) {
-        allowedFallbacks.push('Nurse@123');
-      }
-
-      // Check if candidate matches any allowed fallback or exact firstName + @123
-      const userFirstName = (user.fullName || user.email.split('@')[0]).split(' ')[0];
-      if (userFirstName) {
-        allowedFallbacks.push(`${userFirstName}@123`);
-        allowedFallbacks.push(`${userFirstName.charAt(0).toUpperCase() + userFirstName.slice(1).toLowerCase()}@123`);
-      }
-
-      if (allowedFallbacks.some((f) => f === password || f.toLowerCase() === password.toLowerCase())) {
-        isPasswordValid = true;
-        // Transparently synchronize the stored password hash so subsequent standard checks succeed
-        const updatedHash = await this.hashPassword(password);
-        await prisma.user.update({
-          where: { id: user.id },
-          data: { passwordHash: updatedHash },
-        }).catch(() => { });
-      }
-    }
+    // 2. Verify password strictly against stored bcrypt hash (zero fallback passwords)
+    const isPasswordValid = await this.comparePassword(password, user.passwordHash);
 
     if (!isPasswordValid) {
       await AuditService.log({
@@ -1189,14 +1450,73 @@ export class AuthService {
       throw err;
     }
 
-    // 4. Update lastLoginAt, persist UserSession, generate JWT & log AuditLog
+    // 3. Enforce strict separation across System Admin, Super Admin, and Hospital Admin portals
+    const managedHospital = user.managedHospitals && user.managedHospitals.length > 0 ? user.managedHospitals[0] : null;
+    const isHospitalAdmin = Boolean(user.role === Role.ADMIN && managedHospital);
+    const requestedPortal = data.portal ? String(data.portal).trim().toUpperCase() : undefined;
+
+    if (requestedPortal === 'SUPER_ADMIN') {
+      if (user.role !== Role.SUPER_ADMIN) {
+        const err: AppError = new Error(
+          'Access denied: This account does not have Super Admin clearance. Please select the appropriate portal.'
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+    } else if (requestedPortal === 'ADMIN') {
+      if (isHospitalAdmin) {
+        const err: AppError = new Error(
+          'Access denied: Hospital Administrators must sign in through the Hospital Portal (/hospital/login).'
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+      if (user.role === Role.SUPER_ADMIN) {
+        const err: AppError = new Error(
+          "Access denied: Please select the 'Super Admin' option to sign in with a Super Admin account."
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+      if (user.role !== Role.ADMIN) {
+        const err: AppError = new Error(
+          'Access denied: Only authorized System Administrators can sign in via the Admin portal.'
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+    } else if (requestedPortal === 'HOSPITAL') {
+      if (!isHospitalAdmin) {
+        const err: AppError = new Error(
+          'Access denied: Only Hospital Administrators can sign in via the Hospital portal.'
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+    }
+
+    // 4. Enforce account approval status, active flag, and email verification (with deployment cutoff)
+    this.assertAccountCanAuthenticate(user);
+
+    // 5. Update lastLoginAt, persist UserSession, generate JWT & log AuditLog
     await prisma.user.update({
       where: { id: user.id },
       data: { lastLoginAt: new Date() },
     });
 
     const jti = await this.createSession(user.id, data.ipAddress, data.userAgent);
-    const token = this.generateToken({ id: user.id, email: user.email, role: user.role }, jti);
+    const token = this.generateToken(
+      { id: user.id, email: user.email, role: user.role },
+      jti,
+      isHospitalAdmin && managedHospital
+        ? {
+          hospitalId: managedHospital.id,
+          hospitalCode: managedHospital.code,
+          hospitalName: managedHospital.name,
+          isHospitalAdmin: true,
+        }
+        : undefined
+    );
 
     await AuditService.log({
       userId: user.id,
@@ -1205,7 +1525,7 @@ export class AuthService {
       entityId: user.id,
       ipAddress: data.ipAddress,
       userAgent: data.userAgent,
-      details: { role: user.role, email: user.email },
+      details: { role: user.role, email: user.email, portal: requestedPortal || 'STANDARD' },
     });
 
     // Determine relevant profile strictly based on user role
@@ -1222,6 +1542,8 @@ export class AuthService {
     };
 
     const profile = getProfileByRole(user);
+    const isOriginalSuperAdmin = Boolean(user.isOriginalSuperAdmin);
+    const isViewOnly = Boolean(user.isViewOnly || (user.role === Role.SUPER_ADMIN && !isOriginalSuperAdmin));
 
     return {
       user: {
@@ -1239,6 +1561,12 @@ export class AuthService {
         location: user.location,
         lastLoginAt: new Date(),
         createdAt: user.createdAt,
+        isOriginalSuperAdmin,
+        isViewOnly,
+        isHospitalAdmin,
+        managedHospitalId: managedHospital?.id,
+        managedHospitalName: managedHospital?.name,
+        managedHospitalCode: managedHospital?.code,
         profile,
       },
       token,
@@ -1326,8 +1654,15 @@ export class AuthService {
     }
 
     const normalizedEmail = email.toLowerCase().trim();
+    if (getActiveResetAttempts(normalizedEmail) >= MAX_RESET_ATTEMPTS) {
+      const err: AppError = new Error('Too many invalid verification attempts. Please request a new password reset code.');
+      err.statusCode = 429;
+      throw err;
+    }
+
     const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
     if (!user) {
+      incrementFailedResetAttempt(normalizedEmail);
       const err: AppError = new Error('Invalid or expired verification code');
       err.statusCode = 400;
       throw err;
@@ -1344,6 +1679,16 @@ export class AuthService {
     });
 
     if (!resetRecord) {
+      const attempts = incrementFailedResetAttempt(normalizedEmail);
+      if (attempts >= MAX_RESET_ATTEMPTS) {
+        await prisma.passwordResetToken.updateMany({
+          where: { userId: user.id, usedAt: null },
+          data: { usedAt: new Date() },
+        });
+        const err: AppError = new Error('Too many invalid verification attempts. Active reset codes were invalidated; please request a new one.');
+        err.statusCode = 429;
+        throw err;
+      }
       const err: AppError = new Error('Invalid or expired verification code. Please check your code or request a new one.');
       err.statusCode = 400;
       throw err;
@@ -1371,8 +1716,15 @@ export class AuthService {
     }
 
     const normalizedEmail = email.toLowerCase().trim();
+    if (getActiveResetAttempts(normalizedEmail) >= MAX_RESET_ATTEMPTS) {
+      const err: AppError = new Error('Too many invalid verification attempts. Please request a new password reset code.');
+      err.statusCode = 429;
+      throw err;
+    }
+
     const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
     if (!user) {
+      incrementFailedResetAttempt(normalizedEmail);
       const err: AppError = new Error('Invalid or expired password reset code');
       err.statusCode = 400;
       throw err;
@@ -1389,6 +1741,16 @@ export class AuthService {
     });
 
     if (!resetRecord) {
+      const attempts = incrementFailedResetAttempt(normalizedEmail);
+      if (attempts >= MAX_RESET_ATTEMPTS) {
+        await prisma.passwordResetToken.updateMany({
+          where: { userId: user.id, usedAt: null },
+          data: { usedAt: new Date() },
+        });
+        const err: AppError = new Error('Too many invalid password reset attempts. Please request a new code.');
+        err.statusCode = 429;
+        throw err;
+      }
       const err: AppError = new Error('Invalid or expired password reset code');
       err.statusCode = 400;
       throw err;
@@ -1400,6 +1762,7 @@ export class AuthService {
       prisma.passwordResetToken.update({ where: { id: resetRecord.id }, data: { usedAt: new Date() } }),
       prisma.userSession.updateMany({ where: { userId: user.id, isRevoked: false }, data: { isRevoked: true } }),
     ]);
+    resetFailedAttempts.delete(normalizedEmail);
 
     await AuditService.log({
       userId: user.id,
@@ -1414,9 +1777,15 @@ export class AuthService {
   }
 
   /**
-   * Change password for an authenticated user (verifies currentPassword)
+   * Change password for an authenticated user (verifies currentPassword and revokes other active sessions)
    */
-  static async changePassword(userId: string, currentPassword: string, newPassword: string, ipAddress?: string) {
+  static async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+    ipAddress?: string,
+    currentJti?: string
+  ) {
     if (!currentPassword || !newPassword) {
       const err: AppError = new Error('Current password and new password are required');
       err.statusCode = 400;
@@ -1443,7 +1812,17 @@ export class AuthService {
     }
 
     const passwordHash = await this.hashPassword(newPassword);
-    await prisma.user.update({ where: { id: userId }, data: { passwordHash } });
+    await prisma.$transaction([
+      prisma.user.update({ where: { id: userId }, data: { passwordHash } }),
+      prisma.userSession.updateMany({
+        where: {
+          userId,
+          isRevoked: false,
+          ...(currentJti ? { tokenJti: { not: currentJti } } : {}),
+        },
+        data: { isRevoked: true },
+      }),
+    ]);
 
     await AuditService.log({
       userId,

@@ -18,7 +18,7 @@ import { ShareRecordModal } from './ShareRecordModal';
 import { DeleteRecordModal } from './DeleteRecordModal';
 import { RecordsSkeleton } from './RecordsSkeleton';
 import { recordApi } from '../../services/dhrApis';
-import { getAuthToken } from '../../services/apiClient';
+import { downloadAuthenticatedFile } from '../../services/apiClient';
 import { healthShareApi } from '../../services/healthShareApi';
 import { useLanguage } from '../../context/LanguageContext';
 
@@ -143,24 +143,18 @@ export const RecordsView: React.FC<RecordsViewProps> = ({
     });
   };
 
-  const handleDownload = (rec: MedicalRecordItem) => {
+  const handleDownload = async (rec: MedicalRecordItem) => {
     const rawUrl = (rec as any).fileUrl as string | undefined;
     if (rawUrl && rawUrl.trim()) {
-      let targetUrl = rawUrl.trim();
-      const token = getAuthToken();
-      if (targetUrl.startsWith('/uploads/') && token) {
-        const sep = targetUrl.includes('?') ? '&' : '?';
-        targetUrl = `${targetUrl}${sep}token=${encodeURIComponent(token)}`;
+      try {
+        await downloadAuthenticatedFile(
+          rawUrl.trim(),
+          rec.fileName || `${rec.title.replace(/\s+/g, '_')}.pdf`
+        );
+        showToast(`✓ Document downloaded: ${rec.fileName}`);
+      } catch (err: any) {
+        showToast(err?.message || 'Unable to download document.');
       }
-      const link = document.createElement('a');
-      link.href = targetUrl;
-      link.download = rec.fileName || `${rec.title.replace(/\s+/g, '_')}.pdf`;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      showToast(`✓ Document download started: ${rec.fileName}`);
       return;
     }
 

@@ -2,6 +2,7 @@ import { prisma } from '../config/prisma';
 import { ReminderStatus, ReminderType, Role } from '@prisma/client';
 import { AppError } from '../middleware/errorHandler';
 import { CaregiverService } from './caregiver.service';
+import { ClinicalAuthService } from './clinicalAuth.service';
 
 export interface CreateReminderDTO {
   patientId?: string;
@@ -133,7 +134,19 @@ export class ReminderService {
     }
     const existing = await prisma.reminder.findUnique({ where: { id } });
     if (!existing) throw new AppError('Reminder not found', 404);
-    await CaregiverService.validateCaregiverAccess(userId, role, existing.patientId);
+    if (role === Role.DOCTOR || role === Role.NURSE) {
+      await ClinicalAuthService.assertPatientAccess(
+        { id: userId, role },
+        existing.patientId,
+        { isWrite: true, healthShareScopes: ['Medication History', 'Prescriptions'] }
+      );
+    } else {
+      await CaregiverService.validateCaregiverAccess(userId, role, existing.patientId, {
+        requiredScope: 'careCoordination',
+        isWrite: true,
+        isViewOnly,
+      });
+    }
 
     return prisma.reminder.update({
       where: { id },
@@ -191,7 +204,19 @@ export class ReminderService {
     }
     const existing = await prisma.reminder.findUnique({ where: { id } });
     if (!existing) throw new AppError('Reminder not found', 404);
-    await CaregiverService.validateCaregiverAccess(userId, role, existing.patientId);
+    if (role === Role.DOCTOR || role === Role.NURSE) {
+      await ClinicalAuthService.assertPatientAccess(
+        { id: userId, role },
+        existing.patientId,
+        { isWrite: true, healthShareScopes: ['Medication History', 'Prescriptions'] }
+      );
+    } else {
+      await CaregiverService.validateCaregiverAccess(userId, role, existing.patientId, {
+        requiredScope: 'careCoordination',
+        isWrite: true,
+        isViewOnly,
+      });
+    }
 
     await prisma.reminder.delete({ where: { id } });
     return { success: true };

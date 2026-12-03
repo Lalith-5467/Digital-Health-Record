@@ -6,6 +6,7 @@ import { emitInsuranceClaimEvent } from '../socket';
 import { NotificationService } from './notification.service';
 import { AuditService } from './audit.service';
 import { CaregiverService } from './caregiver.service';
+import { ClinicalAuthService } from './clinicalAuth.service';
 
 export class InsuranceService {
   private static async resolveProviderId(userId: string): Promise<string | null> {
@@ -13,13 +14,26 @@ export class InsuranceService {
     return provider?.id || null;
   }
 
-  private static async assertPolicyAccess(
+  static async assertPolicyAccess(
     userId: string,
     role: Role,
     policy: { patientId: string; providerId?: string | null },
     requireAdjudicator = false
   ) {
-    if (role === Role.ADMIN || role === Role.SUPER_ADMIN) return;
+    if (role === Role.SUPER_ADMIN) return;
+    if (role === Role.ADMIN) {
+      const managedHospitalId = await ClinicalAuthService.resolveManagedHospitalId({ id: userId, role });
+      if (managedHospitalId) {
+        const pat = await prisma.patient.findUnique({
+          where: { id: policy.patientId },
+          select: { hospitalId: true },
+        });
+        if (!pat || pat.hospitalId !== managedHospitalId) {
+          throw new AppError('Forbidden: Cross-hospital insurance policy access denied', 403);
+        }
+      }
+      return;
+    }
     if (role === Role.INSURANCE_PROVIDER) {
       const providerId = await this.resolveProviderId(userId);
       if (policy.providerId && providerId && policy.providerId !== providerId) {
@@ -744,12 +758,21 @@ export class InsuranceService {
     const policy = await prisma.insurancePolicy.findUnique({ where: { id: data.policyId } });
     if (!policy) throw new AppError('Policy not found', 404);
     await this.assertPolicyAccess(userId, role, policy);
+    let normalizedUrl = data.fileUrl || null;
+    if (data.fileUrl) {
+      const { DocumentAuthService } = await import('./documentAuth.service');
+      const resolved = await DocumentAuthService.resolveAndAuthorizeAttachment(data.fileUrl, {
+        id: userId,
+        role,
+      });
+      normalizedUrl = resolved.normalizedUrl || data.fileUrl;
+    }
     return prisma.insuranceDocument.create({
       data: {
         policyId: policy.id,
         title: data.title,
         docType: data.docType || 'Policy Copy',
-        fileUrl: data.fileUrl || null,
+        fileUrl: normalizedUrl,
         fileSize: data.fileSize || null,
         status: 'Verified',
       },

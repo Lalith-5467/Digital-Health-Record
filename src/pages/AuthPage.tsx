@@ -1,18 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { 
-  ShieldCheck, 
-  Mail, 
-  Lock, 
-  User, 
-  Phone, 
-  ArrowRight, 
+import {
+  ShieldCheck,
+  Mail,
+  Lock,
+  User,
+  Phone,
+  ArrowRight,
   ArrowLeft,
-  Eye, 
-  EyeOff, 
-  Activity, 
-  CheckCircle2, 
-  QrCode, 
+  Eye,
+  EyeOff,
+  Activity,
+  CheckCircle2,
+  QrCode,
   ChevronLeft,
   KeyRound,
   UserPlus,
@@ -44,7 +44,7 @@ import {
 } from 'lucide-react';
 import { Logo } from '../components/ui/Logo';
 import { authApi } from '../services/dhrApis';
-import { setAuthToken, clearAuthToken } from '../services/apiClient';
+import { setAuthToken, clearPortalAuthToken } from '../services/apiClient';
 import { safeLocalStorageSet, safeLocalStorageRemove, pruneLocalStorageQuota } from '../utils/safeStorage';
 import { showGlobalToast } from '../components/common/GlobalToastManager';
 import { AUTH_CONFIG } from '../config/authConfig';
@@ -55,9 +55,9 @@ interface AuthPageProps {
   initialRole?: 'patient' | 'doctor' | 'caregiver' | 'pharmacist' | 'nurse' | 'insurance';
   onNavigateHome: () => void;
   onNavigate?: (page: string) => void;
-  onSuccessLogin?: (userData: { 
-    name: string; 
-    email: string; 
+  onSuccessLogin?: (userData: {
+    name: string;
+    email: string;
     role?: string;
     abhaId?: string;
     bloodGroup?: string;
@@ -69,7 +69,7 @@ interface AuthPageProps {
   }) => void;
 }
 
-export const AuthPage: React.FC<AuthPageProps> = ({ 
+export const AuthPage: React.FC<AuthPageProps> = ({
   initialMode = 'login',
   initialRole = 'patient',
   onNavigateHome,
@@ -246,6 +246,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [loading, setLoading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [registrationNotice, setRegistrationNotice] = useState<{ text: string; pending: boolean } | null>(null);
   const [captchaInput, setCaptchaInput] = useState('');
   const [captchaCode, setCaptchaCode] = useState(() => generateCaptcha());
   const errorTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -943,8 +944,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               {isEmailVerified
                 ? 'Identity confirmed'
                 : isOtpSent
-                ? '6-digit security code'
-                : '5-minute one-time passcode'}
+                  ? '6-digit security code'
+                  : '5-minute one-time passcode'}
             </p>
           </div>
         </div>
@@ -957,13 +958,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         ) : isOtpSent ? (
           otpExpirySeconds > 0 ? (
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono font-bold border ${
-                otpExpirySeconds <= 60
-                  ? 'bg-rose-50 text-rose-700 border-rose-200 animate-pulse'
-                  : otpExpirySeconds <= 120
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono font-bold border ${otpExpirySeconds <= 60
+                ? 'bg-rose-50 text-rose-700 border-rose-200 animate-pulse'
+                : otpExpirySeconds <= 120
                   ? 'bg-amber-50 text-amber-700 border-amber-200'
                   : 'bg-teal-50 text-teal-700 border-teal-200'
-              }`}
+                }`}
             >
               <Clock className="w-3 h-3" />
               <span>Expires in {formatOtpTimer(otpExpirySeconds)}</span>
@@ -1041,13 +1041,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       disabled={!isOtpSent || isEmailVerified}
                       onChange={(e) => handleOtpBoxChange(index, e.target.value)}
                       onKeyDown={(e) => handleOtpKeyDown(index, e)}
-                      className={`w-10 sm:w-11 h-12 text-center text-lg font-extrabold rounded-xl transition-all font-mono focus:outline-none ${
-                        !isOtpSent
-                          ? 'bg-slate-50 border border-slate-200/90 text-slate-400 cursor-not-allowed'
-                          : isFilled
+                      className={`w-10 sm:w-11 h-12 text-center text-lg font-extrabold rounded-xl transition-all font-mono focus:outline-none ${!isOtpSent
+                        ? 'bg-slate-50 border border-slate-200/90 text-slate-400 cursor-not-allowed'
+                        : isFilled
                           ? 'bg-teal-50/40 border-2 border-[#00a896] text-slate-900 ring-2 ring-[#00a896]/10 shadow-2xs'
                           : 'bg-white border border-slate-300 text-slate-900 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/20 shadow-2xs'
-                      }`}
+                        }`}
                     />
                   </React.Fragment>
                 );
@@ -1354,6 +1353,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           caregiverType: caregiverType.trim() || undefined,
           caregiverGovId: caregiverGovId.trim() || undefined,
           patientAbhaId: patientAbhaId.trim() || undefined,
+          patientName: patientName.trim() || undefined,
+          authorizationScope: authorizationScope.trim() || undefined,
           hospital: hospitalAffiliation || (role === 'nurse' ? nurseHospital : (role === 'pharmacist' ? pharmacyName : undefined)),
           providerName: insuranceOrgName || undefined,
           irdaiRegNo: irdaiRegNo.trim() || undefined,
@@ -1364,15 +1365,38 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
         const authResponse = await authApi.register(registerPayload);
         if (authResponse && authResponse.success) {
-          clearAuthToken();
+          const needsApproval = Boolean(
+            (authResponse.data as any)?.requiresApproval ||
+            (authResponse.data as any)?.user?.requiresApproval ||
+            (authResponse.data as any)?.user?.approvalStatus === 'PENDING_REVIEW'
+          );
+          clearPortalAuthToken();
           safeLocalStorageRemove('app_user');
           safeLocalStorageSet('app_is_logged_in', 'false');
           setPassword('');
           setConfirmPassword('');
+          setOtpCode('');
+          setIsOtpSent(false);
+          setIsEmailVerified(false);
+          setOtpCountdown(0);
+          setOtpExpirySeconds(0);
+          setOtpError('');
+          setPatientRegStep(1);
+          setAgreedTerms(false);
           setLoading(false);
           setSubmitted(false);
           setMode('login');
-          showGlobalToast('Registration successful! Please sign in with your email and password.', 'success');
+          if (needsApproval) {
+            const pendingMsg =
+              authResponse.message ||
+              'Registration received! Your account is awaiting administrator approval before you can sign in.';
+            setRegistrationNotice({ pending: true, text: pendingMsg });
+            showGlobalToast(pendingMsg, 'success');
+          } else {
+            const okMsg = 'Registration successful! Please sign in with your email and password.';
+            setRegistrationNotice({ pending: false, text: okMsg });
+            showGlobalToast(okMsg, 'success');
+          }
           if (onNavigate) {
             onNavigate('login');
           }
@@ -1381,6 +1405,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           throw new Error(authResponse?.message || 'Registration failed.');
         }
       } else {
+        setRegistrationNotice(null);
         const authResponse = await authApi.login({
           email: email.trim(),
           password,
@@ -1408,13 +1433,20 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             safeLocalStorageSet('caregiver_token', token);
           } else if (user.role === 'INSURANCE_PROVIDER' || authoritativeRole === 'Insurance') {
             safeLocalStorageSet('insurance_token', token);
-          } else if (user.role === 'ADMIN' || user.role === 'SUPER_ADMIN' || authoritativeRole === 'Admin') {
-            safeLocalStorageSet('admin_token', token);
+          } else if (user.role === 'ADMIN' || user.role === 'SUPER_ADMIN' || authoritativeRole === 'Admin' || authoritativeRole === 'Super Admin') {
+            if ((user as any).isHospitalAdmin) {
+              safeLocalStorageSet('hospital_token', token);
+              safeLocalStorageSet('hospital_admin_token', token);
+            } else if (user.role === 'SUPER_ADMIN') {
+              safeLocalStorageSet('super_admin_token', token);
+            } else {
+              safeLocalStorageSet('admin_token', token);
+            }
           }
           const resolvedUserData = {
             id: user.id,
             profileId: profile.id,
-            name: profile.fullName || profile.providerName || user.email.split('@')[0],
+            name: (user as any).fullName || profile.fullName || profile.providerName || user.email.split('@')[0],
             email: user.email,
             role: authoritativeRole,
             abhaId: user.abhaId || profile.abhaId,
@@ -1427,15 +1459,21 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             weightKg: weightKg ? parseFloat(weightKg) : undefined,
             bmi: bmiInfo.value,
             specialization: profile.speciality,
-            hospitalAffiliation: profile.hospital || profile.pharmacy?.name || profile.pharmacyName,
+            hospitalAffiliation: (user as any).managedHospitalName || profile.hospital || profile.pharmacy?.name || profile.pharmacyName,
             pharmacyName: profile.pharmacy?.name || profile.pharmacyName,
             pharmacyId: profile.pharmacy?.id || profile.pharmacyId,
           };
 
           safeLocalStorageSet('app_user', JSON.stringify(resolvedUserData));
+          try {
+            sessionStorage.setItem('tab_app_user', JSON.stringify(resolvedUserData));
+            sessionStorage.setItem('tab_is_logged_in', 'true');
+          } catch { }
           if (user.role === 'PATIENT' || authoritativeRole === 'Patient') {
             safeLocalStorageSet('patient_user', JSON.stringify(resolvedUserData));
             safeLocalStorageSet('patient_user_name', resolvedUserData.name);
+          } else if (user.role === 'DOCTOR' || authoritativeRole === 'Doctor') {
+            safeLocalStorageSet('doctor_user', JSON.stringify(resolvedUserData));
           }
           safeLocalStorageSet('app_is_logged_in', 'true');
 
@@ -1485,7 +1523,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   return (
     <div className="min-h-screen bg-slate-100/80 text-slate-900 py-10 px-4 sm:px-6 lg:px-8 transition-colors duration-300 relative overflow-hidden flex flex-col justify-center select-none">
-      
+
       {/* BACKGROUND DECORATIVE GLOW ACCENTS */}
       <div className="absolute top-1/4 -left-32 w-[500px] h-[500px] bg-[#00a896]/10 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute bottom-10 -right-32 w-[500px] h-[500px] bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
@@ -1551,49 +1589,67 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   ) : (
                     role === 'pharmacist'
                       ? 'Pharmacist Registration'
-                      : role === 'doctor' 
-                      ? 'Doctor Registration' 
-                      : role === 'nurse'
-                      ? 'Nurse Registration'
-                      : role === 'insurance'
-                      ? 'Insurance / TPA Registration'
-                      : role === 'caregiver' 
-                      ? 'Caregiver Registration' 
-                      : 'Patient Registration'
+                      : role === 'doctor'
+                        ? 'Doctor Registration'
+                        : role === 'nurse'
+                          ? 'Nurse Registration'
+                          : role === 'insurance'
+                            ? 'Insurance / TPA Registration'
+                            : role === 'caregiver'
+                              ? 'Caregiver Registration'
+                              : 'Patient Registration'
                   )}
                 </h3>
                 <p className="text-xs text-slate-500 mt-1.5 font-normal max-w-sm mx-auto leading-relaxed">
                   {mode === 'login'
                     ? 'Enter your credentials to securely access your medical records and care circle.'
                     : mode === 'forgot_password'
-                    ? (
-                      recoveryStep === 4
-                        ? 'Your password has been changed securely and active sessions revoked.'
-                        : recoveryStep === 3
-                        ? 'Choose a strong, unique password to protect your health account.'
-                        : recoveryStep === 2
-                        ? `Enter the 6-digit verification code sent to ${maskEmail(recoveryEmail)}.`
-                        : 'Enter your registered email address. We will send you a verification code to reset your password.'
-                    )
-                    : (
-                      role === 'pharmacist'
-                        ? 'Enter your pharmacy store, drug license (DL No.), and PCI details.'
-                        : role === 'doctor'
-                        ? 'Enter your clinical credentials, medical license, and hospital affiliations.'
-                        : role === 'nurse'
-                        ? 'Enter your state nursing council registration, clinical specialty, and shift details.'
-                        : role === 'insurance'
-                        ? 'Enter your organization, IRDAI registration, and clearinghouse credentials.'
-                        : role === 'caregiver'
-                        ? 'Enter your caregiver authorization details to link with patient profiles.'
-                        : 'Create your personal health account and ABHA profile.'
-                    )}
+                      ? (
+                        recoveryStep === 4
+                          ? 'Your password has been changed securely and active sessions revoked.'
+                          : recoveryStep === 3
+                            ? 'Choose a strong, unique password to protect your health account.'
+                            : recoveryStep === 2
+                              ? `Enter the 6-digit verification code sent to ${maskEmail(recoveryEmail)}.`
+                              : 'Enter your registered email address. We will send you a verification code to reset your password.'
+                      )
+                      : (
+                        role === 'pharmacist'
+                          ? 'Enter your pharmacy store, drug license (DL No.), and PCI details.'
+                          : role === 'doctor'
+                            ? 'Enter your clinical credentials, medical license, and hospital affiliations.'
+                            : role === 'nurse'
+                              ? 'Enter your state nursing council registration, clinical specialty, and shift details.'
+                              : role === 'insurance'
+                                ? 'Enter your organization, IRDAI registration, and clearinghouse credentials.'
+                                : role === 'caregiver'
+                                  ? 'Enter your caregiver authorization details to link with patient profiles.'
+                                  : 'Create your personal health account and ABHA profile.'
+                      )}
                 </p>
               </div>
 
+              {/* REGISTRATION NOTICE FEEDBACK (SUCCESS / PENDING APPROVAL) */}
+              {registrationNotice && !errorMsg && (
+                <motion.div
+                  initial={{ opacity: 0, y: -8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className={`p-3.5 rounded-xl border text-xs font-semibold mb-5 flex items-start gap-2.5 ${registrationNotice.pending
+                    ? 'bg-amber-50 border-amber-200 text-amber-800'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    }`}
+                >
+                  <CheckCircle2
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${registrationNotice.pending ? 'text-amber-600' : 'text-emerald-600'
+                      }`}
+                  />
+                  <span>{registrationNotice.text}</span>
+                </motion.div>
+              )}
+
               {/* ERROR FEEDBACK ALERT */}
               {errorMsg && (
-                <motion.div 
+                <motion.div
                   initial={{ opacity: 0, y: -8 }}
                   animate={{ opacity: 1, y: 0 }}
                   className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium mb-5 flex items-center gap-2.5"
@@ -1605,7 +1661,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
               {/* SUCCESS ANIMATION FEEDBACK */}
               {submitted ? (
-                <motion.div 
+                <motion.div
                   initial={{ opacity: 0, scale: 0.95 }}
                   animate={{ opacity: 1, scale: 1 }}
                   className="p-8 rounded-2xl bg-teal-50 border border-teal-200 text-center space-y-4 my-6"
@@ -1617,8 +1673,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                     {mode === 'login' ? 'Authentication Successful!' : 'Registration Complete!'}
                   </h4>
                   <p className="text-xs text-slate-600 max-w-sm mx-auto font-normal">
-                    {mode === 'login' 
-                      ? 'Loading your personalized health dashboard and ABHA medical records...' 
+                    {mode === 'login'
+                      ? 'Loading your personalized health dashboard and ABHA medical records...'
                       : `Your ${role.toUpperCase()} profile and authorization credentials have been provisioned. Redirecting...`}
                   </p>
                   <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden max-w-xs mx-auto">
@@ -1745,11 +1801,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                                 onChange={(e) => handleRecoveryOtpBoxChange(index, e.target.value)}
                                 onKeyDown={(e) => handleRecoveryOtpKeyDown(index, e)}
                                 onPaste={handleRecoveryOtpPaste}
-                                className={`w-11 sm:w-12 h-13 sm:h-14 text-center text-xl font-extrabold text-slate-900 rounded-xl transition-all font-mono shadow-xs focus:outline-none ${
-                                  isFilled 
-                                    ? 'bg-teal-50/50 border-2 border-[#00a896] ring-2 ring-[#00a896]/15' 
-                                    : 'bg-slate-50/90 border border-slate-300 focus:bg-white focus:border-[#00a896] focus:ring-4 focus:ring-[#00a896]/15'
-                                }`}
+                                className={`w-11 sm:w-12 h-13 sm:h-14 text-center text-xl font-extrabold text-slate-900 rounded-xl transition-all font-mono shadow-xs focus:outline-none ${isFilled
+                                  ? 'bg-teal-50/50 border-2 border-[#00a896] ring-2 ring-[#00a896]/15'
+                                  : 'bg-slate-50/90 border border-slate-300 focus:bg-white focus:border-[#00a896] focus:ring-4 focus:ring-[#00a896]/15'
+                                  }`}
                               />
                             );
                           })}
@@ -1860,10 +1915,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                                   recoveryStrength.score <= 25
                                     ? 'text-rose-600'
                                     : recoveryStrength.score <= 50
-                                    ? 'text-amber-600'
-                                    : recoveryStrength.score <= 75
-                                    ? 'text-teal-700'
-                                    : 'text-emerald-700'
+                                      ? 'text-amber-600'
+                                      : recoveryStrength.score <= 75
+                                        ? 'text-teal-700'
+                                        : 'text-emerald-700'
                                 }
                               >
                                 {recoveryStrength.label}
@@ -1871,27 +1926,23 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                             </div>
                             <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden flex gap-1">
                               <div
-                                className={`h-full transition-all duration-300 rounded-full ${
-                                  recoveryStrength.score >= 25 ? recoveryStrength.color : 'bg-transparent'
-                                }`}
+                                className={`h-full transition-all duration-300 rounded-full ${recoveryStrength.score >= 25 ? recoveryStrength.color : 'bg-transparent'
+                                  }`}
                                 style={{ width: '25%' }}
                               />
                               <div
-                                className={`h-full transition-all duration-300 rounded-full ${
-                                  recoveryStrength.score >= 50 ? recoveryStrength.color : 'bg-transparent'
-                                }`}
+                                className={`h-full transition-all duration-300 rounded-full ${recoveryStrength.score >= 50 ? recoveryStrength.color : 'bg-transparent'
+                                  }`}
                                 style={{ width: '25%' }}
                               />
                               <div
-                                className={`h-full transition-all duration-300 rounded-full ${
-                                  recoveryStrength.score >= 75 ? recoveryStrength.color : 'bg-transparent'
-                                }`}
+                                className={`h-full transition-all duration-300 rounded-full ${recoveryStrength.score >= 75 ? recoveryStrength.color : 'bg-transparent'
+                                  }`}
                                 style={{ width: '25%' }}
                               />
                               <div
-                                className={`h-full transition-all duration-300 rounded-full ${
-                                  recoveryStrength.score === 100 ? recoveryStrength.color : 'bg-transparent'
-                                }`}
+                                className={`h-full transition-all duration-300 rounded-full ${recoveryStrength.score === 100 ? recoveryStrength.color : 'bg-transparent'
+                                  }`}
                                 style={{ width: '25%' }}
                               />
                             </div>
@@ -1936,41 +1987,37 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                         </p>
                         <div className="grid grid-cols-2 gap-2">
                           <div
-                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${
-                              recoveryNewPassword.length >= 8 
-                                ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 font-bold' 
-                                : 'bg-white border-slate-200 text-slate-400'
-                            }`}
+                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${recoveryNewPassword.length >= 8
+                              ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 font-bold'
+                              : 'bg-white border-slate-200 text-slate-400'
+                              }`}
                           >
                             <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
                             <span>8+ characters</span>
                           </div>
                           <div
-                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${
-                              /[A-Z]/.test(recoveryNewPassword) 
-                                ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 font-bold' 
-                                : 'bg-white border-slate-200 text-slate-400'
-                            }`}
+                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${/[A-Z]/.test(recoveryNewPassword)
+                              ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 font-bold'
+                              : 'bg-white border-slate-200 text-slate-400'
+                              }`}
                           >
                             <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
                             <span>Uppercase letter</span>
                           </div>
                           <div
-                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${
-                              /[0-9]/.test(recoveryNewPassword) 
-                                ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 font-bold' 
-                                : 'bg-white border-slate-200 text-slate-400'
-                            }`}
+                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${/[0-9]/.test(recoveryNewPassword)
+                              ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 font-bold'
+                              : 'bg-white border-slate-200 text-slate-400'
+                              }`}
                           >
                             <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
                             <span>Number (0-9)</span>
                           </div>
                           <div
-                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${
-                              recoveryNewPassword && recoveryNewPassword === recoveryConfirmPassword
-                                ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 font-bold' 
-                                : 'bg-white border-slate-200 text-slate-400'
-                            }`}
+                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${recoveryNewPassword && recoveryNewPassword === recoveryConfirmPassword
+                              ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 font-bold'
+                              : 'bg-white border-slate-200 text-slate-400'
+                              }`}
                           >
                             <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
                             <span>Passwords match</span>
@@ -2063,29 +2110,26 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       ========================================================================= */}
                   {mode === 'register' && role === 'patient' && (
                     <div ref={patientFormRef} onKeyDown={handlePatientKeyDown} className="flex flex-col md:flex-row gap-8 lg:gap-10 items-start pt-2">
-                      
+
                       {/* VERTICAL STEPPER RAIL (BESIDE THE FORM) */}
                       <div className="w-full md:w-64 lg:w-72 shrink-0 pb-4 md:pb-0 border-b md:border-b-0 md:border-r border-slate-200/90 md:pr-6 lg:pr-8">
                         <div className="flex flex-row md:flex-col justify-between md:justify-start gap-2 md:gap-0 relative">
-                          
+
                           {/* STEP 1: ACCOUNT & VERIFICATION */}
                           <div className="flex items-start gap-3.5 relative z-10">
-                            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-black shrink-0 transition-all ${
-                              patientRegStep > 1 
-                                ? 'bg-teal-600 text-white shadow-sm' 
-                                : patientRegStep === 1 
-                                ? 'bg-[#00a896] text-white ring-4 ring-teal-500/20 shadow-sm' 
+                            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-black shrink-0 transition-all ${patientRegStep > 1
+                              ? 'bg-teal-600 text-white shadow-sm'
+                              : patientRegStep === 1
+                                ? 'bg-[#00a896] text-white ring-4 ring-teal-500/20 shadow-sm'
                                 : 'bg-slate-100 text-slate-400 border border-slate-200'
-                            }`}>
+                              }`}>
                               {patientRegStep > 1 ? <Check className="w-4 h-4 stroke-[3]" /> : '01'}
                             </div>
                             <div className="hidden sm:block">
-                              <p className={`text-[10px] uppercase font-black tracking-wider ${
-                                patientRegStep === 1 ? 'text-[#00a896]' : patientRegStep > 1 ? 'text-teal-700' : 'text-slate-400'
-                              }`}>01</p>
-                              <p className={`text-xs font-bold leading-tight ${
-                                patientRegStep === 1 ? 'text-slate-900' : patientRegStep > 1 ? 'text-slate-700' : 'text-slate-400'
-                              }`}>Account & Verification</p>
+                              <p className={`text-[10px] uppercase font-black tracking-wider ${patientRegStep === 1 ? 'text-[#00a896]' : patientRegStep > 1 ? 'text-teal-700' : 'text-slate-400'
+                                }`}>01</p>
+                              <p className={`text-xs font-bold leading-tight ${patientRegStep === 1 ? 'text-slate-900' : patientRegStep > 1 ? 'text-slate-700' : 'text-slate-400'
+                                }`}>Account & Verification</p>
                               <p className="text-[11px] text-slate-400 hidden lg:block leading-tight mt-0.5">
                                 Create your secure account & verify email
                               </p>
@@ -2099,22 +2143,19 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
                           {/* STEP 2: PERSONAL INFORMATION */}
                           <div className="flex items-start gap-3.5 relative z-10 md:mt-0">
-                            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-black shrink-0 transition-all ${
-                              patientRegStep > 2 
-                                ? 'bg-teal-600 text-white shadow-sm' 
-                                : patientRegStep === 2 
-                                ? 'bg-[#00a896] text-white ring-4 ring-teal-500/20 shadow-sm' 
+                            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-black shrink-0 transition-all ${patientRegStep > 2
+                              ? 'bg-teal-600 text-white shadow-sm'
+                              : patientRegStep === 2
+                                ? 'bg-[#00a896] text-white ring-4 ring-teal-500/20 shadow-sm'
                                 : 'bg-slate-100 text-slate-400 border border-slate-200'
-                            }`}>
+                              }`}>
                               {patientRegStep > 2 ? <Check className="w-4 h-4 stroke-[3]" /> : '02'}
                             </div>
                             <div className="hidden sm:block">
-                              <p className={`text-[10px] uppercase font-black tracking-wider ${
-                                patientRegStep === 2 ? 'text-[#00a896]' : patientRegStep > 2 ? 'text-teal-700' : 'text-slate-400'
-                              }`}>02</p>
-                              <p className={`text-xs font-bold leading-tight ${
-                                patientRegStep === 2 ? 'text-slate-900' : patientRegStep > 2 ? 'text-slate-700' : 'text-slate-400'
-                              }`}>Personal Information</p>
+                              <p className={`text-[10px] uppercase font-black tracking-wider ${patientRegStep === 2 ? 'text-[#00a896]' : patientRegStep > 2 ? 'text-teal-700' : 'text-slate-400'
+                                }`}>02</p>
+                              <p className={`text-xs font-bold leading-tight ${patientRegStep === 2 ? 'text-slate-900' : patientRegStep > 2 ? 'text-slate-700' : 'text-slate-400'
+                                }`}>Personal Information</p>
                               <p className="text-[11px] text-slate-400 hidden lg:block leading-tight mt-0.5">
                                 Tell us about yourself
                               </p>
@@ -2128,20 +2169,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
                           {/* STEP 3: MEDICAL INFORMATION */}
                           <div className="flex items-start gap-3.5 relative z-10 md:mt-0">
-                            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-black shrink-0 transition-all ${
-                              patientRegStep === 3 
-                                ? 'bg-[#00a896] text-white ring-4 ring-teal-500/20 shadow-sm' 
-                                : 'bg-slate-100 text-slate-400 border border-slate-200'
-                            }`}>
+                            <div className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-black shrink-0 transition-all ${patientRegStep === 3
+                              ? 'bg-[#00a896] text-white ring-4 ring-teal-500/20 shadow-sm'
+                              : 'bg-slate-100 text-slate-400 border border-slate-200'
+                              }`}>
                               03
                             </div>
                             <div className="hidden sm:block">
-                              <p className={`text-[10px] uppercase font-black tracking-wider ${
-                                patientRegStep === 3 ? 'text-[#00a896]' : 'text-slate-400'
-                              }`}>03</p>
-                              <p className={`text-xs font-bold leading-tight ${
-                                patientRegStep === 3 ? 'text-slate-900' : 'text-slate-400'
-                              }`}>Medical Information</p>
+                              <p className={`text-[10px] uppercase font-black tracking-wider ${patientRegStep === 3 ? 'text-[#00a896]' : 'text-slate-400'
+                                }`}>03</p>
+                              <p className={`text-xs font-bold leading-tight ${patientRegStep === 3 ? 'text-slate-900' : 'text-slate-400'
+                                }`}>Medical Information</p>
                               <p className="text-[11px] text-slate-400 hidden lg:block leading-tight mt-0.5">
                                 Add your health & vital information
                               </p>
@@ -2153,7 +2191,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
                       {/* CURRENT STEP FORM FIELDS */}
                       <div className="flex-1 min-w-0 w-full space-y-5 md:pl-2">
-                        
+
                         {/* -------------------------------------------------------------
                             STEP 1: ACCOUNT & EMAIL VERIFICATION
                             ------------------------------------------------------------- */}
@@ -2247,13 +2285,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                                     placeholder="••••••••••••"
                                     value={password}
                                     onChange={(e) => { setPassword(e.target.value); clearError(); }}
-                                    className={`w-full h-12 pl-11 pr-10 rounded-xl bg-slate-50/90 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all shadow-xs border ${
-                                      password.length > 0
-                                        ? password.length >= 8
-                                          ? 'border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
-                                          : 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15'
-                                        : 'border-slate-200 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/15'
-                                    }`}
+                                    className={`w-full h-12 pl-11 pr-10 rounded-xl bg-slate-50/90 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all shadow-xs border ${password.length > 0
+                                      ? password.length >= 8
+                                        ? 'border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
+                                        : 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15'
+                                      : 'border-slate-200 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/15'
+                                      }`}
                                   />
                                   <button
                                     tabIndex={-1}
@@ -2283,13 +2320,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                                     placeholder="••••••••••••"
                                     value={confirmPassword}
                                     onChange={(e) => { setConfirmPassword(e.target.value); clearError(); }}
-                                    className={`w-full h-12 pl-11 pr-10 rounded-xl bg-slate-50/90 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all shadow-xs border ${
-                                      confirmPassword.length > 0
-                                        ? confirmPassword === password
-                                          ? 'border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
-                                          : 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15'
-                                        : 'border-slate-200 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/15'
-                                    }`}
+                                    className={`w-full h-12 pl-11 pr-10 rounded-xl bg-slate-50/90 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all shadow-xs border ${confirmPassword.length > 0
+                                      ? confirmPassword === password
+                                        ? 'border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
+                                        : 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15'
+                                      : 'border-slate-200 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/15'
+                                      }`}
                                   />
                                   <button
                                     tabIndex={-1}
@@ -2332,7 +2368,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                                 <span>Continue to Personal Information</span>
                                 <ArrowRight className="w-4 h-4" />
                               </motion.button>
-                              
+
                               {!isEmailVerified && (
                                 <p className="text-[11px] text-center text-slate-400">
                                   Please verify your email using the 6-digit OTP code before continuing.
@@ -2354,7 +2390,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
                             {/* 2-COLUMN GRID (LEFT: Full Name, DOB, Gender, Mobile, Emergency | RIGHT: Blood Group, Allergies, Family Number, Address, ABHA ID) */}
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-                              
+
                               {/* LEFT COLUMN */}
                               <div className="space-y-3.5">
                                 {/* FULL NAME */}
@@ -3470,19 +3506,19 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       {/* EMAIL / IDENTIFIER (DYNAMIC PER SELECTED ROLE IN LOGIN MODE) */}
                       <div>
                         <label className={labelClass}>
-                          {mode === 'login' 
+                          {mode === 'login'
                             ? getRoleLoginDetails(role).label
-                            : (role === 'pharmacist' 
-                                ? 'Official Pharmacy Email' 
-                                : role === 'doctor' 
-                                ? 'Official Professional Email' 
-                                : role === 'nurse' 
-                                ? 'Official Hospital Nurse Email'
-                                : role === 'caregiver'
-                                ? 'Caregiver Registered Email'
-                                : role === 'insurance'
-                                ? 'Official Clearinghouse Email'
-                                : 'Email Address')} {mode === 'register' && <span className="text-rose-500">*</span>}
+                            : (role === 'pharmacist'
+                              ? 'Official Pharmacy Email'
+                              : role === 'doctor'
+                                ? 'Official Professional Email'
+                                : role === 'nurse'
+                                  ? 'Official Hospital Nurse Email'
+                                  : role === 'caregiver'
+                                    ? 'Caregiver Registered Email'
+                                    : role === 'insurance'
+                                      ? 'Official Clearinghouse Email'
+                                      : 'Email Address')} {mode === 'register' && <span className="text-rose-500">*</span>}
                         </label>
                         {mode === 'register' ? (
                           <div className="flex gap-2">
@@ -3559,13 +3595,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                                 placeholder="••••••••••••"
                                 value={password}
                                 onChange={(e) => { setPassword(e.target.value); clearError(); }}
-                                className={`w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50/90 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all shadow-xs border ${
-                                  password.length > 0
-                                    ? password.length >= 8
-                                      ? 'border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
-                                      : 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15'
-                                    : 'border-slate-200 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/15'
-                                }`}
+                                className={`w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50/90 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all shadow-xs border ${password.length > 0
+                                  ? password.length >= 8
+                                    ? 'border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
+                                    : 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15'
+                                  : 'border-slate-200 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/15'
+                                  }`}
                               />
                               <button
                                 type="button"
@@ -3593,13 +3628,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                                 placeholder="••••••••••••"
                                 value={confirmPassword}
                                 onChange={(e) => setConfirmPassword(e.target.value)}
-                                className={`w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50/90 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all shadow-xs border ${
-                                  confirmPassword.length > 0
-                                    ? confirmPassword === password
-                                      ? 'border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
-                                      : 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15'
-                                    : 'border-slate-200 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/15'
-                                }`}
+                                className={`w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50/90 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all shadow-xs border ${confirmPassword.length > 0
+                                  ? confirmPassword === password
+                                    ? 'border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
+                                    : 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15'
+                                  : 'border-slate-200 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/15'
+                                  }`}
                               />
                             </div>
                             {confirmPassword.length > 0 && confirmPassword !== password && (
@@ -3712,13 +3746,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                         ) : (
                           <>
                             <span>
-                              {mode === 'login' 
-                                ? 'Secure Sign In' 
-                                : (role === 'doctor' 
-                                    ? 'Complete Clinical Provider Registration' 
-                                    : (role === 'caregiver' 
-                                        ? 'Authorize & Register Caregiver' 
-                                        : 'Create Encrypted Health Account'))}
+                              {mode === 'login'
+                                ? 'Secure Sign In'
+                                : (role === 'doctor'
+                                  ? 'Complete Clinical Provider Registration'
+                                  : (role === 'caregiver'
+                                    ? 'Authorize & Register Caregiver'
+                                    : 'Create Encrypted Health Account'))}
                             </span>
                             <ArrowRight className="w-4 h-4" />
                           </>
