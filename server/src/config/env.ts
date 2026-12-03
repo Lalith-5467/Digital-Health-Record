@@ -30,6 +30,10 @@ export const config = {
   databaseUrl: process.env.DATABASE_URL || '',
   jwtSecret: jwtSecret || 'local_dev_only_dhr_jwt_secret_do_not_use_in_prod',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
+  // Deployment-time cutoff: existing APPROVED accounts created prior to Phase 1 email-OTP enforcement remain able to authenticate without overwriting DB rows
+  legacyEmailVerificationCutoff: new Date(
+    process.env.LEGACY_EMAIL_VERIFICATION_CUTOFF || '2026-12-02T14:30:00.000Z'
+  ),
   smtp: {
     host: process.env.SMTP_HOST || 'smtp.gmail.com',
     port: parseInt(process.env.SMTP_PORT || '587', 10),

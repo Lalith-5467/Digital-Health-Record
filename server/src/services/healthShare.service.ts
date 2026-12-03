@@ -1,7 +1,9 @@
 import crypto from 'crypto';
+import { Role } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { AppError } from '../middleware/errorHandler';
 import { AuditService } from './audit.service';
+import { CaregiverService } from './caregiver.service';
 import { NotificationService } from './notification.service';
 import { emitHealthShareEvent } from '../socket';
 
@@ -15,6 +17,18 @@ export const DEFAULT_PERMISSION_SCOPES = [
   'Reports',
 ];
 
+const QR_DURATION_MIN = 5;
+const QR_DURATION_MAX = 120;
+const DEFAULT_QR_DURATION = 30;
+
+const ACCESS_DURATION_MIN = 5;
+const ACCESS_DURATION_MAX = 480;
+const DEFAULT_ACCESS_DURATION = 60;
+
+const CANONICAL_SCOPE_MAP = new Map<string, string>(
+  DEFAULT_PERMISSION_SCOPES.map((s) => [s.toLowerCase(), s])
+);
+
 export const formatDoctorName = (name?: string | null): string => {
   if (!name || !name.trim()) return 'Dr. Attending Physician';
   const trimmed = name.trim();
@@ -22,59 +36,158 @@ export const formatDoctorName = (name?: string | null): string => {
   return `Dr. ${trimmed}`;
 };
 
+export const maskPersonName = (name?: string | null): string => {
+  if (!name || !name.trim()) return 'Verified Patient';
+  return name
+    .trim()
+    .split(/\s+/)
+    .map((part) =>
+      part.length <= 1
+        ? `${part}*`
+        : `${part.slice(0, 1)}${'*'.repeat(Math.min(Math.max(part.length - 1, 2), 4))}`
+    )
+    .join(' ');
+};
+
+function validateDurationMinutes(
+  raw: unknown,
+  min: number,
+  max: number,
+  fallback: number
+): number {
+  if (raw === undefined || raw === null || raw === '') {
+    return fallback;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < min || num > max) {
+    throw new AppError(`Duration must be a whole number between ${min} and ${max} minutes`, 400);
+  }
+  return num;
+}
+
+function validatePermissionScopes(
+  rawScopes: unknown,
+  allowUndefined: boolean
+): string[] | undefined {
+  if (rawScopes === undefined || rawScopes === null) {
+    return allowUndefined ? undefined : [...DEFAULT_PERMISSION_SCOPES];
+  }
+  if (!Array.isArray(rawScopes) || rawScopes.length === 0) {
+    throw new AppError('permissionScope must be a non-empty array of valid permission scopes', 400);
+  }
+  const canonical: string[] = [];
+  for (const item of rawScopes) {
+    const normalized = String(item || '').trim().toLowerCase();
+    const matched = CANONICAL_SCOPE_MAP.get(normalized);
+    if (!matched) {
+      throw new AppError(`Invalid permission scope: ${String(item)}`, 400);
+    }
+    if (!canonical.includes(matched)) {
+      canonical.push(matched);
+    }
+  }
+  return canonical;
+}
+
+function safeParseScopes(raw?: string | null): string[] {
+  if (!raw) return [...DEFAULT_PERMISSION_SCOPES];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const valid = parsed
+        .map((s) => CANONICAL_SCOPE_MAP.get(String(s || '').trim().toLowerCase()))
+        .filter((s): s is string => Boolean(s));
+      if (valid.length > 0) return valid;
+    }
+  } catch {
+    // Fall back to default scopes only for legacy malformed JSON
+  }
+  return [...DEFAULT_PERMISSION_SCOPES];
+}
+
 export class HealthShareService {
   /**
    * Strict ownership & consent authority guard:
-   * Only the target patient, an ACTIVE linked caregiver of that patient, or ADMIN/SUPER_ADMIN may manage consent.
+   * Only the target patient, an active non-expired caregiver of that patient,
+   * the hospital-matched Admin, or an authorized Super Admin may manage consent.
    */
-  private static async assertPatientConsentAuthority(actorUserId: string, targetPatientId: string) {
+  private static async assertPatientConsentAuthority(
+    actorUserId: string,
+    targetPatientId: string,
+    options?: { isWrite?: boolean }
+  ) {
     const actor = await prisma.user.findUnique({
       where: { id: actorUserId },
-      select: { id: true, role: true },
+      select: {
+        id: true,
+        role: true,
+        isOriginalSuperAdmin: true,
+        isViewOnly: true,
+        managedHospitals: { select: { id: true } },
+      },
     });
     if (!actor) {
       throw new AppError('Authentication required', 401);
     }
-    if (actor.role === 'ADMIN' || actor.role === 'SUPER_ADMIN') {
-      return;
+
+    const isViewOnly = Boolean(
+      actor.isViewOnly || (actor.role === Role.SUPER_ADMIN && !actor.isOriginalSuperAdmin)
+    );
+    if (options?.isWrite && isViewOnly) {
+      throw new AppError(
+        'Access denied: View-only administrator clearance cannot modify patient consent',
+        403
+      );
     }
 
     const targetPatient = await prisma.patient.findUnique({
       where: { id: targetPatientId },
-      select: { id: true, userId: true },
+      select: { id: true, userId: true, hospitalId: true },
     });
-    if (targetPatient && targetPatient.userId === actorUserId) {
+    if (!targetPatient) {
+      throw new AppError('Patient not found', 404);
+    }
+
+    if (actor.role === Role.SUPER_ADMIN) {
       return;
     }
 
-    if (actor.role === 'CAREGIVER') {
-      const caregiver = await prisma.caregiver.findUnique({
-        where: { userId: actorUserId },
-        include: {
-          patientLinks: { where: { patientId: targetPatientId } },
-          patients: { where: { id: targetPatientId }, select: { id: true } },
-        },
-      });
-      if (caregiver) {
-        const link = caregiver.patientLinks[0];
-        if (link) {
-          if (link.consentStatus === 'ACTIVE') return;
-        } else if (caregiver.patients.length > 0) {
-          return;
-        }
+    if (actor.role === Role.ADMIN) {
+      const managedHospitalId = actor.managedHospitals?.[0]?.id;
+      if (managedHospitalId && targetPatient.hospitalId === managedHospitalId) {
+        return;
       }
+      throw new AppError(
+        'Forbidden: Hospital Administrators may only manage consent for patients enrolled in their managed hospital',
+        403
+      );
+    }
+
+    if (actor.role === Role.PATIENT) {
+      if (targetPatient.userId === actorUserId) {
+        return;
+      }
+      throw new AppError('Forbidden: You do not have permission to manage consent for this patient', 403);
+    }
+
+    if (actor.role === Role.CAREGIVER) {
+      await CaregiverService.validateCaregiverAccess(actorUserId, Role.CAREGIVER, targetPatient.id, {
+        requiredScope: 'careCoordination',
+        isWrite: options?.isWrite,
+      });
+      return;
     }
 
     throw new AppError('Forbidden: You do not have permission to manage consent for this patient', 403);
   }
 
   /**
-   * 1. PATIENT: Generate a secure, cryptographically random temporary QR token
-   * The token contains NO PHI / medical data.
+   * 1. PATIENT / AUTHORIZED WARD GUARDIAN: Generate a secure, cryptographically random temporary QR token.
+   * Token contains NO PHI / patient identifiers.
    */
   static async generateQRToken(
     userId: string,
-    durationMinutes = 30,
+    durationMinutes = DEFAULT_QR_DURATION,
     options?: {
       patientId?: string;
       patientName?: string;
@@ -86,13 +199,67 @@ export class HealthShareService {
       throw new AppError('Authentication required to generate QR token', 401);
     }
 
-    const patient = await prisma.patient.findFirst({
-      where: { OR: [{ userId }, { id: userId }] },
-      include: { user: true },
-    });
+    const validDuration = validateDurationMinutes(
+      durationMinutes,
+      QR_DURATION_MIN,
+      QR_DURATION_MAX,
+      DEFAULT_QR_DURATION
+    );
 
-    if (!patient) {
-      throw new AppError('Patient profile not found for authenticated user', 404);
+    const actor = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        role: true,
+        isOriginalSuperAdmin: true,
+        isViewOnly: true,
+      },
+    });
+    if (!actor) {
+      throw new AppError('Authentication required to generate QR token', 401);
+    }
+
+    const isViewOnly = Boolean(
+      actor.isViewOnly || (actor.role === Role.SUPER_ADMIN && !actor.isOriginalSuperAdmin)
+    );
+    if (isViewOnly) {
+      throw new AppError('Access denied: View-only clearance cannot generate QR share tokens', 403);
+    }
+
+    let targetPatientId: string;
+
+    if (actor.role === Role.PATIENT) {
+      const ownPatient = await prisma.patient.findUnique({
+        where: { userId },
+        select: { id: true },
+      });
+      if (!ownPatient) {
+        throw new AppError('Patient profile not found for authenticated user', 404);
+      }
+      if (options?.patientId && options.patientId !== ownPatient.id) {
+        throw new AppError('Forbidden: Cannot generate HealthShare QR for another patient', 403);
+      }
+      targetPatientId = ownPatient.id;
+    } else if (actor.role === Role.CAREGIVER) {
+      if (options?.patientId) {
+        await this.assertPatientConsentAuthority(userId, options.patientId, { isWrite: true });
+        targetPatientId = options.patientId;
+      } else {
+        const wardIds = await CaregiverService.getAuthorizedWardIds(userId, 'careCoordination');
+        if (wardIds.length === 0) {
+          throw new AppError('No actively consented patient ward found for caregiver', 404);
+        }
+        targetPatientId = wardIds[0];
+        await this.assertPatientConsentAuthority(userId, targetPatientId, { isWrite: true });
+      }
+    } else if (actor.role === Role.ADMIN || actor.role === Role.SUPER_ADMIN) {
+      if (!options?.patientId) {
+        throw new AppError('patientId is required when generating a QR token on behalf of a patient', 400);
+      }
+      await this.assertPatientConsentAuthority(userId, options.patientId, { isWrite: true });
+      targetPatientId = options.patientId;
+    } else {
+      throw new AppError('Forbidden: Insufficient role to generate QR token', 403);
     }
 
     // Reuse an existing non-revoked token that still has >5 minutes left unless explicit regeneration is requested
@@ -100,7 +267,7 @@ export class HealthShareService {
       const minValidUntil = new Date(Date.now() + 5 * 60 * 1000);
       const existingActive = await prisma.healthShareToken.findFirst({
         where: {
-          patientId: patient.id,
+          patientId: targetPatientId,
           isRevoked: false,
           expiresAt: { gt: minValidUntil },
         },
@@ -119,7 +286,7 @@ export class HealthShareService {
     // Invalidate existing active tokens for this patient before issuing a fresh token
     await prisma.healthShareToken.updateMany({
       where: {
-        patientId: patient.id,
+        patientId: targetPatientId,
         isRevoked: false,
       },
       data: {
@@ -127,16 +294,16 @@ export class HealthShareService {
       },
     });
 
-    // Generate secure random token
-    const randomHex = crypto.randomBytes(18).toString('hex').toUpperCase();
-    const token = `MED-QR-${randomHex.slice(0, 4)}-${randomHex.slice(4, 8)}-${randomHex.slice(8, 12)}`;
-    const expiresAt = new Date(Date.now() + durationMinutes * 60 * 1000);
+    // Generate cryptographically random 128-bit opaque token (zero PII/PHI embedded)
+    const randomHex = crypto.randomBytes(16).toString('hex').toUpperCase();
+    const token = `MED-QR-${randomHex.slice(0, 8)}-${randomHex.slice(8, 16)}-${randomHex.slice(16, 24)}-${randomHex.slice(24, 32)}`;
+    const expiresAt = new Date(Date.now() + validDuration * 60 * 1000);
 
     const shareToken = await prisma.healthShareToken.create({
       data: {
         token,
-        patientId: patient.id,
-        durationMinutes,
+        patientId: targetPatientId,
+        durationMinutes: validDuration,
         expiresAt,
         isRevoked: false,
       },
@@ -150,12 +317,11 @@ export class HealthShareService {
   }
 
   /**
-   * 2. DOCTOR: Validate scanned QR token & identify patient basic info ONLY.
-   * Returns NO medical records, NO prescriptions, NO vitals.
+   * 2. DOCTOR: Validate scanned QR token without exposing patient PII/PHI prior to explicit patient approval.
    */
   static async validateQRToken(doctorUserId: string, token: string, ipAddress?: string) {
-    const doctor = await prisma.doctor.findFirst({
-      where: { OR: [{ userId: doctorUserId }, { id: doctorUserId }] },
+    const doctor = await prisma.doctor.findUnique({
+      where: { userId: doctorUserId },
       include: { user: true },
     });
 
@@ -168,10 +334,9 @@ export class HealthShareService {
       where: { token: cleanToken },
       include: {
         patient: {
-          include: {
-            user: {
-              select: { abhaId: true, phoneNumber: true },
-            },
+          select: {
+            id: true,
+            fullName: true,
           },
         },
       },
@@ -182,17 +347,12 @@ export class HealthShareService {
     }
 
     if (shareToken.isRevoked || new Date() > shareToken.expiresAt) {
-      throw new AppError('Invalid or expired QR token. Please ask the patient to generate a new QR.', 400);
+      throw new AppError('Invalid, already used, or expired QR token. Please ask the patient to generate a new QR.', 400);
     }
 
     const patient = shareToken.patient;
-    let age: number | null = null;
-    if (patient.dateOfBirth) {
-      const diffMs = Date.now() - new Date(patient.dateOfBirth).getTime();
-      age = Math.floor(diffMs / (365.25 * 24 * 60 * 60 * 1000));
-    }
 
-    // Log Audit Event: QR_SCANNED (No secrets logged)
+    // Log Audit Event: QR_SCANNED (No PII/secrets in logs)
     await AuditService.log({
       userId: doctorUserId,
       action: 'QR_SCANNED',
@@ -206,33 +366,27 @@ export class HealthShareService {
       },
     });
 
-    console.log(`[HealthShare] Scanned QR token validated:`);
-    console.log(`  → token: ${shareToken.token.slice(0, 10)}...`);
-    console.log(`  → patientId: ${patient.id}`);
-    console.log(`  → userId: ${patient.userId}`);
-    console.log(`  → database patient ID: ${patient.id}`);
-    console.log(`  → patient: ${patient.fullName}`);
-
     const formattedDoctorName = formatDoctorName(doctor.fullName);
 
     return {
       token: shareToken.token,
       patient: {
-        id: patient.id,
-        fullName: patient.fullName,
-        gender: patient.gender || 'Not Specified',
-        age: age || 30,
-        bloodGroup: patient.bloodGroup || 'Unknown',
-        abhaId: patient.user?.abhaId || null,
+        id: null,
+        fullName: maskPersonName(patient.fullName),
+        gender: null,
+        age: null,
+        bloodGroup: null,
+        abhaId: null,
+        requiresConsent: true,
       },
       doctor: {
         id: doctor.id,
         fullName: formattedDoctorName,
-        hospital: doctor.hospital || 'Reach Multispeciality',
+        hospital: doctor.hospital || null,
         speciality: doctor.speciality || 'General Medicine',
-        qualification: doctor.qualification || 'MBBS, MD',
-        licenseNumber: doctor.licenseNumber || 'REACH-2026',
-        department: doctor.speciality || 'General Medicine',
+        qualification: doctor.qualification || null,
+        licenseNumber: doctor.licenseNumber || null,
+        department: doctor.department || doctor.speciality || 'General Medicine',
       },
       availablePurposes: [
         'Patient Consultation',
@@ -248,7 +402,7 @@ export class HealthShareService {
 
   /**
    * 3. DOCTOR: Create an Access Request (Status = PENDING)
-   * Does NOT grant medical record access immediately.
+   * Atomically consumes the QR token (single-use replay protection) and notifies the patient.
    */
   static async createAccessRequest(
     doctorUserId: string,
@@ -261,10 +415,8 @@ export class HealthShareService {
     },
     ipAddress?: string
   ) {
-    const doctor = await prisma.doctor.findFirst({
-      where: {
-        OR: [{ userId: doctorUserId }, { id: doctorUserId }],
-      },
+    const doctor = await prisma.doctor.findUnique({
+      where: { userId: doctorUserId },
       include: { user: true },
     });
 
@@ -273,245 +425,204 @@ export class HealthShareService {
     }
 
     const cleanToken = payload.token.trim();
-    const shareToken = await prisma.healthShareToken.findUnique({
-      where: { token: cleanToken },
-      include: { patient: { include: { user: true } } },
-    });
-
-    if (!shareToken || shareToken.isRevoked || new Date() > shareToken.expiresAt) {
-      throw new AppError('Invalid or expired QR token. Please ask the patient to generate a fresh QR code.', 400);
-    }
-
-    const patient = shareToken.patient;
-    const scopes = payload.permissionScope && payload.permissionScope.length > 0
-      ? payload.permissionScope
-      : DEFAULT_PERMISSION_SCOPES;
-    const purpose = payload.purpose || 'Patient Consultation';
-    const durationMinutes = payload.durationMinutes || 60;
+    const durationMinutes = validateDurationMinutes(
+      payload.durationMinutes,
+      ACCESS_DURATION_MIN,
+      ACCESS_DURATION_MAX,
+      DEFAULT_ACCESS_DURATION
+    );
+    const scopes =
+      validatePermissionScopes(payload.permissionScope, true) || [...DEFAULT_PERMISSION_SCOPES];
+    const purpose = (payload.purpose && payload.purpose.trim()) || 'Patient Consultation';
     const formattedDoctorName = formatDoctorName(doctor.fullName);
+    const now = new Date();
 
-    // Prevent accidental duplicate submissions by checking for recent PENDING request
-    const existingPending = await prisma.patientAccessRequest.findFirst({
-      where: {
-        patientId: patient.id,
-        doctorId: doctor.id,
-        status: 'PENDING',
-      },
-      orderBy: { requestedAt: 'desc' },
-    });
+    const { patient, requestRecord, refreshed } = await prisma.$transaction(async (tx) => {
+      const shareToken = await tx.healthShareToken.findUnique({
+        where: { token: cleanToken },
+        include: { patient: { include: { user: true } } },
+      });
 
-    if (existingPending) {
-      const updatedPending = await prisma.patientAccessRequest.update({
-        where: { id: existingPending.id },
+      if (!shareToken || shareToken.isRevoked || now > shareToken.expiresAt) {
+        throw new AppError(
+          'Invalid, already used, or expired QR token. Please ask the patient to generate a fresh QR code.',
+          400
+        );
+      }
+
+      // Single-use atomic token consumption to prevent replay attacks
+      const consumed = await tx.healthShareToken.updateMany({
+        where: {
+          id: shareToken.id,
+          isRevoked: false,
+          expiresAt: { gt: now },
+        },
+        data: { isRevoked: true },
+      });
+
+      if (consumed.count !== 1) {
+        throw new AppError(
+          'Invalid, already used, or expired QR token. Please ask the patient to generate a fresh QR code.',
+          400
+        );
+      }
+
+      const targetPatient = shareToken.patient;
+
+      const existingPending = await tx.patientAccessRequest.findFirst({
+        where: {
+          patientId: targetPatient.id,
+          doctorId: doctor.id,
+          status: 'PENDING',
+        },
+        orderBy: { requestedAt: 'desc' },
+      });
+
+      if (existingPending) {
+        const updatedPending = await tx.patientAccessRequest.update({
+          where: { id: existingPending.id },
+          data: {
+            tokenRef: shareToken.token,
+            purpose,
+            permissionScope: JSON.stringify(scopes),
+            durationMinutes,
+            notes: payload.notes || null,
+            requestedAt: now,
+          },
+        });
+        return { patient: targetPatient, requestRecord: updatedPending, refreshed: true };
+      }
+
+      const createdRequest = await tx.patientAccessRequest.create({
         data: {
+          patientId: targetPatient.id,
+          doctorId: doctor.id,
           tokenRef: shareToken.token,
           purpose,
           permissionScope: JSON.stringify(scopes),
           durationMinutes,
+          status: 'PENDING',
           notes: payload.notes || null,
-          requestedAt: new Date(),
+          requestedAt: now,
         },
       });
-
-      // Always notify patient and dispatch real-time event even when refreshing a pending request
-      await NotificationService.createNotification({
-        userId: patient.userId,
-        title: '🔔 Medical Record Access Request',
-        message: `${formattedDoctorName} (${doctor.speciality || 'General Medicine'} at ${doctor.hospital || 'Hospital'}) has requested access to your health records for ${purpose}.`,
-        type: 'ACCESS_REQUEST',
-        category: 'Clinical Access',
-        relatedModule: 'health-share',
-      });
-
-      emitHealthShareEvent({
-        patientId: patient.id,
-        userId: patient.userId,
-        event: 'health-share:request-created',
-        requestId: updatedPending.id,
-        status: 'PENDING',
-        data: {
-          id: updatedPending.id,
-          requestId: updatedPending.id,
-          doctor: {
-            id: doctor.id,
-            fullName: formattedDoctorName,
-            hospital: doctor.hospital || 'Reach Multispeciality',
-            speciality: doctor.speciality || 'General Medicine',
-            licenseNumber: doctor.licenseNumber || 'REACH-2026',
-            qualification: doctor.qualification || 'MBBS, MD',
-          },
-          doctorId: doctor.id,
-          doctorName: formattedDoctorName,
-          doctorHospital: doctor.hospital || 'Reach Multispeciality',
-          doctorSpeciality: doctor.speciality || 'General Medicine',
-          doctorLicense: doctor.licenseNumber || 'REACH-2026',
-          doctorQualification: doctor.qualification || 'MBBS, MD',
-          purpose,
-          permissionScope: scopes,
-          requestedAt: updatedPending.requestedAt,
-        },
-      });
-
-      return {
-        requestId: updatedPending.id,
-        patientId: patient.id,
-        patientName: patient.fullName,
-        doctorName: formattedDoctorName,
-        status: updatedPending.status,
-        purpose: updatedPending.purpose,
-        permissionScope: scopes,
-        requestedAt: updatedPending.requestedAt,
-        message: 'Access request refreshed and sent to patient successfully',
-      };
-    }
-
-    // Create the Access Request in PENDING state
-    const accessRequest = await prisma.patientAccessRequest.create({
-      data: {
-        patientId: patient.id,
-        doctorId: doctor.id,
-        tokenRef: shareToken.token,
-        purpose,
-        permissionScope: JSON.stringify(scopes),
-        durationMinutes,
-        status: 'PENDING',
-        notes: payload.notes || null,
-        requestedAt: new Date(),
-      },
+      return { patient: targetPatient, requestRecord: createdRequest, refreshed: false };
     });
 
-    // Notify Patient using existing notification system
     await NotificationService.createNotification({
       userId: patient.userId,
       title: '🔔 Medical Record Access Request',
-      message: `${formattedDoctorName} (${doctor.speciality || 'General Medicine'} at ${doctor.hospital || 'Hospital'}) has requested access to your health records for ${purpose}.`,
+      message: `${formattedDoctorName} (${doctor.speciality || 'General Medicine'}${doctor.hospital ? ` at ${doctor.hospital}` : ''}) has requested access to your health records for ${purpose}.`,
       type: 'ACCESS_REQUEST',
       category: 'Clinical Access',
       relatedModule: 'health-share',
     });
 
-    // Real-time socket emission ONLY to intended patient (patient room & user room)
-    // DO NOT include doctorId in room targets so the requester doctor never receives a patient-facing consent prompt
     emitHealthShareEvent({
       patientId: patient.id,
       userId: patient.userId,
       event: 'health-share:request-created',
-      requestId: accessRequest.id,
+      requestId: requestRecord.id,
       status: 'PENDING',
       data: {
-        id: accessRequest.id,
-        requestId: accessRequest.id,
+        id: requestRecord.id,
+        requestId: requestRecord.id,
         doctor: {
           id: doctor.id,
           fullName: formattedDoctorName,
-          hospital: doctor.hospital || 'Reach Multispeciality',
+          hospital: doctor.hospital || null,
           speciality: doctor.speciality || 'General Medicine',
-          licenseNumber: doctor.licenseNumber || 'REACH-2026',
-          qualification: doctor.qualification || 'MBBS, MD',
+          licenseNumber: doctor.licenseNumber || null,
+          qualification: doctor.qualification || null,
         },
         doctorId: doctor.id,
         doctorName: formattedDoctorName,
-        doctorHospital: doctor.hospital || 'Reach Multispeciality',
+        doctorHospital: doctor.hospital || null,
         doctorSpeciality: doctor.speciality || 'General Medicine',
-        doctorLicense: doctor.licenseNumber || 'REACH-2026',
-        doctorQualification: doctor.qualification || 'MBBS, MD',
+        doctorLicense: doctor.licenseNumber || null,
+        doctorQualification: doctor.qualification || null,
         purpose,
         permissionScope: scopes,
-        requestedAt: accessRequest.requestedAt,
+        requestedAt: requestRecord.requestedAt,
       },
     });
 
-    // Audit Log
     await AuditService.log({
       userId: doctorUserId,
-      action: 'ACCESS_REQUEST_CREATED',
+      action: refreshed ? 'ACCESS_REQUEST_REFRESHED' : 'ACCESS_REQUEST_CREATED',
       entityType: 'patient_access_requests',
-      entityId: accessRequest.id,
+      entityId: requestRecord.id,
       ipAddress,
       details: {
         doctorId: doctor.id,
         patientId: patient.id,
         purpose,
         permissionScope: scopes,
+        durationMinutes,
         status: 'PENDING',
       },
     });
 
     return {
-      requestId: accessRequest.id,
-      status: accessRequest.status,
-      patientName: patient.fullName,
+      requestId: requestRecord.id,
+      status: requestRecord.status,
+      patientName: maskPersonName(patient.fullName),
       doctorName: formattedDoctorName,
       purpose,
       permissionScope: scopes,
-      requestedAt: accessRequest.requestedAt,
+      durationMinutes,
+      requestedAt: requestRecord.requestedAt,
+      ...(refreshed ? { message: 'Access request refreshed and sent to patient successfully' } : {}),
     };
   }
 
   /**
-   * 4. PATIENT: Get list of access requests
+   * 4. PATIENT / CAREGIVER / ADMIN: List access requests strictly from authenticated relationships.
+   * Zero email-substring or latest-patient fallbacks.
    */
-  static async getPatientAccessRequests(patientUserId: string) {
-    let patient = await prisma.patient.findFirst({
-      where: {
-        OR: [{ userId: patientUserId }, { id: patientUserId }],
+  static async getPatientAccessRequests(
+    actorUserId: string,
+    options?: { patientId?: string }
+  ) {
+    const actor = await prisma.user.findUnique({
+      where: { id: actorUserId },
+      select: {
+        id: true,
+        role: true,
+        managedHospitals: { select: { id: true } },
       },
-      include: { user: true },
     });
+    if (!actor) {
+      throw new AppError('Authentication required', 401);
+    }
 
-    if (!patient && patientUserId) {
-      const user = await prisma.user.findUnique({ where: { id: patientUserId } });
-      if (user?.email) {
-        patient = await prisma.patient.findFirst({
-          where: {
-            OR: [
-              { user: { email: user.email } },
-              { fullName: { contains: user.email.split('@')[0] } },
-            ],
-          },
-          include: { user: true },
-        });
+    let patientIds: string[] = [];
+
+    if (options?.patientId) {
+      await this.assertPatientConsentAuthority(actorUserId, options.patientId);
+      patientIds = [options.patientId];
+    } else if (actor.role === Role.PATIENT) {
+      const patient = await prisma.patient.findUnique({
+        where: { userId: actorUserId },
+        select: { id: true },
+      });
+      if (patient) {
+        patientIds = [patient.id];
       }
-    }
-
-    if (!patient) {
-      patient = await prisma.patient.findFirst({
-        orderBy: { updatedAt: 'desc' },
-        include: { user: true },
-      });
-    }
-
-    const patientIds: string[] = [];
-    if (patient) {
-      patientIds.push(patient.id);
-    }
-
-    // Include other patient profiles linked to this user's ID or email
-    const matching = await prisma.patient.findMany({
-      where: {
-        OR: [
-          { userId: patientUserId },
-          { id: patientUserId },
-          ...(patient?.user?.email ? [{ user: { email: patient.user.email } }] : []),
-        ],
-      },
-      select: { id: true },
-    });
-    matching.forEach((m) => {
-      if (!patientIds.includes(m.id)) patientIds.push(m.id);
-    });
-
-    // Also include active wards if the caller is a CAREGIVER
-    const caregiver = await prisma.caregiver.findUnique({
-      where: { userId: patientUserId },
-      include: {
-        patientLinks: { where: { consentStatus: 'ACTIVE' }, select: { patientId: true } },
-      },
-    });
-    if (caregiver) {
-      caregiver.patientLinks.forEach((l) => {
-        if (!patientIds.includes(l.patientId)) patientIds.push(l.patientId);
-      });
+    } else if (actor.role === Role.CAREGIVER) {
+      patientIds = await CaregiverService.getAuthorizedWardIds(actorUserId);
+    } else if (actor.role === Role.ADMIN) {
+      const managedHospitalId = actor.managedHospitals?.[0]?.id;
+      if (managedHospitalId) {
+        const hospPatients = await prisma.patient.findMany({
+          where: { hospitalId: managedHospitalId },
+          select: { id: true },
+        });
+        patientIds = hospPatients.map((p) => p.id);
+      }
+    } else if (actor.role === Role.SUPER_ADMIN) {
+      // Without an explicit patientId query, Super Admin does not silently dump arbitrary patient rows
+      patientIds = [];
     }
 
     if (patientIds.length === 0) {
@@ -530,16 +641,8 @@ export class HealthShareService {
     const now = new Date();
 
     return requests.map((req: any) => {
-      let scope: string[] = DEFAULT_PERMISSION_SCOPES;
-      try {
-        if (req.permissionScope) {
-          scope = JSON.parse(req.permissionScope);
-        }
-      } catch {
-        scope = DEFAULT_PERMISSION_SCOPES;
-      }
+      const scope = safeParseScopes(req.permissionScope);
 
-      // Ensure active sessions have valid grantedAt & expiresAt
       let effectiveGrantedAt = req.grantedAt;
       let effectiveExpiresAt = req.expiresAt;
       if (req.status === 'APPROVED') {
@@ -547,11 +650,12 @@ export class HealthShareService {
           effectiveGrantedAt = req.requestedAt || now;
         }
         if (!effectiveExpiresAt) {
-          effectiveExpiresAt = new Date(new Date(effectiveGrantedAt).getTime() + (req.durationMinutes || 60) * 60 * 1000);
+          effectiveExpiresAt = new Date(
+            new Date(effectiveGrantedAt).getTime() + (req.durationMinutes || DEFAULT_ACCESS_DURATION) * 60 * 1000
+          );
         }
       }
 
-      // Check auto-expiration for approved items
       let calculatedStatus = req.status;
       if (req.status === 'APPROVED' && effectiveExpiresAt && now > new Date(effectiveExpiresAt)) {
         calculatedStatus = 'EXPIRED';
@@ -559,12 +663,13 @@ export class HealthShareService {
 
       return {
         id: req.id,
+        patientId: req.patientId,
         doctorId: req.doctorId,
         doctorName: formatDoctorName(req.doctor?.fullName),
-        doctorHospital: req.doctor?.hospital || 'Reach Multispeciality',
-        doctorSpeciality: req.doctor?.speciality || 'Cardiologist & General Physician',
-        doctorLicense: req.doctor?.licenseNumber || 'TN-MED-48291',
-        doctorQualification: req.doctor?.qualification || 'MBBS, MD',
+        doctorHospital: req.doctor?.hospital || null,
+        doctorSpeciality: req.doctor?.speciality || null,
+        doctorLicense: req.doctor?.licenseNumber || null,
+        doctorQualification: req.doctor?.qualification || null,
         purpose: req.purpose,
         permissionScope: scope,
         status: calculatedStatus,
@@ -577,13 +682,13 @@ export class HealthShareService {
   }
 
   /**
-   * 5. DOCTOR: Get doctor's sent access requests & active sessions
+   * 5. DOCTOR: Get doctor's sent access requests & active sessions.
+   * Only exposes unmasked patient details for actively APPROVED sessions.
    */
   static async getDoctorAccessRequests(doctorUserId: string) {
-    const doctor = await prisma.doctor.findFirst({
-      where: {
-        OR: [{ userId: doctorUserId }, { id: doctorUserId }],
-      },
+    const doctor = await prisma.doctor.findUnique({
+      where: { userId: doctorUserId },
+      select: { id: true },
     });
 
     if (!doctor) {
@@ -606,34 +711,34 @@ export class HealthShareService {
     const now = new Date();
 
     return requests.map((req: any) => {
-      let scope: string[] = DEFAULT_PERMISSION_SCOPES;
-      try {
-        if (req.permissionScope) {
-          scope = JSON.parse(req.permissionScope);
-        }
-      } catch {
-        scope = DEFAULT_PERMISSION_SCOPES;
-      }
+      const scope = safeParseScopes(req.permissionScope);
 
       let calculatedStatus = req.status;
-      if (req.status === 'APPROVED' && req.expiresAt && now > req.expiresAt) {
+      if (req.status === 'APPROVED' && req.revokedAt) {
+        calculatedStatus = 'REVOKED';
+      } else if (req.status === 'APPROVED' && req.expiresAt && now > req.expiresAt) {
         calculatedStatus = 'EXPIRED';
       }
 
+      const isActiveApproved =
+        calculatedStatus === 'APPROVED' && !req.revokedAt && (!req.expiresAt || now <= req.expiresAt);
+
       let age: number | null = null;
-      if (req.patient.dateOfBirth) {
+      if (isActiveApproved && req.patient?.dateOfBirth) {
         const diffMs = Date.now() - new Date(req.patient.dateOfBirth).getTime();
         age = Math.floor(diffMs / (365.25 * 24 * 60 * 60 * 1000));
       }
 
       return {
         id: req.id,
-        patientId: req.patientId,
-        patientName: req.patient.fullName,
-        patientAge: age || 30,
-        patientGender: req.patient.gender || 'Not specified',
-        patientBloodGroup: req.patient.bloodGroup || 'Unknown',
-        patientAbhaId: req.patient.user?.abhaId || null,
+        patientId: isActiveApproved ? req.patientId : null,
+        patientName: isActiveApproved
+          ? req.patient.fullName
+          : maskPersonName(req.patient?.fullName),
+        patientAge: isActiveApproved ? age : null,
+        patientGender: isActiveApproved ? (req.patient.gender || 'Not specified') : null,
+        patientBloodGroup: isActiveApproved ? (req.patient.bloodGroup || 'Unknown') : null,
+        patientAbhaId: isActiveApproved ? (req.patient.user?.abhaId || null) : null,
         purpose: req.purpose,
         permissionScope: scope,
         status: calculatedStatus,
@@ -647,15 +752,24 @@ export class HealthShareService {
 
   /**
    * 6. PATIENT: Approve Access Request
-   * Transitions status from PENDING -> APPROVED, sets grantedAt & expiresAt.
+   * Enforces state machine (PENDING -> APPROVED), duration/scope bounds,
+   * and patientId-scoped duplicate session expiration.
    */
   static async approveAccessRequest(
     patientUserId: string,
     requestId: string,
     approvedScopes?: string[],
-    durationMinutes = 60,
+    durationMinutes = DEFAULT_ACCESS_DURATION,
     ipAddress?: string
   ) {
+    const validDuration = validateDurationMinutes(
+      durationMinutes,
+      ACCESS_DURATION_MIN,
+      ACCESS_DURATION_MAX,
+      DEFAULT_ACCESS_DURATION
+    );
+    const validatedScopes = validatePermissionScopes(approvedScopes, true);
+
     const accessRequest = await prisma.patientAccessRequest.findUnique({
       where: { id: requestId },
       include: { doctor: { include: { user: true } }, patient: { include: { user: true } } },
@@ -665,11 +779,22 @@ export class HealthShareService {
       throw new AppError('Access request not found', 404);
     }
 
-    await this.assertPatientConsentAuthority(patientUserId, accessRequest.patientId);
+    await this.assertPatientConsentAuthority(patientUserId, accessRequest.patientId, {
+      isWrite: true,
+    });
     const patient = accessRequest.patient;
+    const now = new Date();
 
     if (accessRequest.status === 'APPROVED') {
-      // Idempotent return: If already approved, return active approval state cleanly
+      const isStillActive =
+        !accessRequest.revokedAt &&
+        (!accessRequest.expiresAt || accessRequest.expiresAt > now);
+      if (!isStillActive) {
+        throw new AppError(
+          'Cannot re-approve an expired or revoked access session. Please ask the doctor to submit a new request.',
+          409
+        );
+      }
       return {
         id: accessRequest.id,
         status: 'APPROVED',
@@ -677,40 +802,54 @@ export class HealthShareService {
         doctorName: accessRequest.doctor.fullName,
         grantedAt: accessRequest.grantedAt,
         expiresAt: accessRequest.expiresAt,
-        permissionScope: accessRequest.permissionScope ? JSON.parse(accessRequest.permissionScope) : DEFAULT_PERMISSION_SCOPES,
+        permissionScope: safeParseScopes(accessRequest.permissionScope),
       };
     }
 
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + durationMinutes * 60 * 1000);
-    const scopeToSave = approvedScopes && approvedScopes.length > 0
-      ? approvedScopes
-      : (accessRequest.permissionScope ? JSON.parse(accessRequest.permissionScope) : DEFAULT_PERMISSION_SCOPES);
+    if (accessRequest.status !== 'PENDING') {
+      throw new AppError(
+        `Cannot approve access request in ${accessRequest.status} state`,
+        409
+      );
+    }
 
-    // Expire any previous active sessions for this doctor-patient pair to prevent duplicates
-    await prisma.patientAccessRequest.updateMany({
-      where: {
-        doctorId: accessRequest.doctorId,
-        status: 'APPROVED',
-        id: { not: requestId },
-      },
-      data: {
-        status: 'EXPIRED',
-      },
+    const expiresAt = new Date(now.getTime() + validDuration * 60 * 1000);
+    const scopeToSave =
+      validatedScopes || safeParseScopes(accessRequest.permissionScope);
+
+    const updated = await prisma.$transaction(async (tx) => {
+      // Expire previous active sessions ONLY for this exact (patientId, doctorId) pair (VULN-05)
+      await tx.patientAccessRequest.updateMany({
+        where: {
+          patientId: accessRequest.patientId,
+          doctorId: accessRequest.doctorId,
+          status: 'APPROVED',
+          id: { not: requestId },
+        },
+        data: {
+          status: 'EXPIRED',
+        },
+      });
+
+      const result = await tx.patientAccessRequest.updateMany({
+        where: { id: requestId, status: 'PENDING' },
+        data: {
+          status: 'APPROVED',
+          grantedAt: now,
+          expiresAt,
+          durationMinutes: validDuration,
+          respondedAt: now,
+          permissionScope: JSON.stringify(scopeToSave),
+        },
+      });
+
+      if (result.count !== 1) {
+        throw new AppError('Access request state changed concurrently and could not be approved', 409);
+      }
+
+      return tx.patientAccessRequest.findUniqueOrThrow({ where: { id: requestId } });
     });
 
-    const updated = await prisma.patientAccessRequest.update({
-      where: { id: requestId },
-      data: {
-        status: 'APPROVED',
-        grantedAt: now,
-        expiresAt,
-        respondedAt: now,
-        permissionScope: JSON.stringify(scopeToSave),
-      },
-    });
-
-    // Notify Doctor via existing notification system
     if (accessRequest.doctor?.userId) {
       await NotificationService.createNotification({
         userId: accessRequest.doctor.userId,
@@ -722,7 +861,6 @@ export class HealthShareService {
       });
     }
 
-    // Socket Event
     emitHealthShareEvent({
       patientId: accessRequest.patientId,
       doctorId: accessRequest.doctorId,
@@ -740,7 +878,6 @@ export class HealthShareService {
       },
     });
 
-    // Audit Log
     await AuditService.log({
       userId: patientUserId,
       action: 'ACCESS_REQUEST_APPROVED',
@@ -751,6 +888,7 @@ export class HealthShareService {
         patientId: accessRequest.patientId,
         doctorId: accessRequest.doctorId,
         expiresAt: updated.expiresAt,
+        durationMinutes: validDuration,
         permissionScope: scopeToSave,
       },
     });
@@ -760,12 +898,13 @@ export class HealthShareService {
       status: updated.status,
       grantedAt: updated.grantedAt,
       expiresAt: updated.expiresAt,
+      durationMinutes: updated.durationMinutes,
       permissionScope: scopeToSave,
     };
   }
 
   /**
-   * 7. PATIENT: Reject Access Request
+   * 7. PATIENT: Reject Access Request (only valid from PENDING)
    */
   static async rejectAccessRequest(patientUserId: string, requestId: string, ipAddress?: string) {
     const accessRequest = await prisma.patientAccessRequest.findUnique({
@@ -777,19 +916,31 @@ export class HealthShareService {
       throw new AppError('Access request not found', 404);
     }
 
-    await this.assertPatientConsentAuthority(patientUserId, accessRequest.patientId);
-    const patient = accessRequest.patient;
+    await this.assertPatientConsentAuthority(patientUserId, accessRequest.patientId, {
+      isWrite: true,
+    });
 
+    if (accessRequest.status !== 'PENDING') {
+      throw new AppError(
+        `Cannot reject access request in ${accessRequest.status} state`,
+        409
+      );
+    }
+
+    const patient = accessRequest.patient;
     const now = new Date();
-    const updated = await prisma.patientAccessRequest.update({
-      where: { id: requestId },
+    const res = await prisma.patientAccessRequest.updateMany({
+      where: { id: requestId, status: 'PENDING' },
       data: {
         status: 'REJECTED',
         respondedAt: now,
       },
     });
+    if (res.count !== 1) {
+      throw new AppError('Access request state changed concurrently and could not be rejected', 409);
+    }
+    const updated = await prisma.patientAccessRequest.findUniqueOrThrow({ where: { id: requestId } });
 
-    // Notify Doctor
     if (accessRequest.doctor?.userId) {
       await NotificationService.createNotification({
         userId: accessRequest.doctor.userId,
@@ -801,7 +952,6 @@ export class HealthShareService {
       });
     }
 
-    // Socket Event
     emitHealthShareEvent({
       patientId: accessRequest.patientId,
       doctorId: accessRequest.doctorId,
@@ -811,7 +961,6 @@ export class HealthShareService {
       status: 'REJECTED',
     });
 
-    // Audit Log
     await AuditService.log({
       userId: patientUserId,
       action: 'ACCESS_REQUEST_REJECTED',
@@ -831,7 +980,7 @@ export class HealthShareService {
   }
 
   /**
-   * 8. PATIENT: Revoke Active Access Session
+   * 8. PATIENT: Revoke Active Access Session (only valid for non-revoked active APPROVED sessions)
    */
   static async revokeAccess(patientUserId: string, requestId: string, ipAddress?: string) {
     const accessRequest = await prisma.patientAccessRequest.findUnique({
@@ -843,21 +992,40 @@ export class HealthShareService {
       throw new AppError('Access session not found', 404);
     }
 
-    await this.assertPatientConsentAuthority(patientUserId, accessRequest.patientId);
-    const patient = accessRequest.patient;
+    await this.assertPatientConsentAuthority(patientUserId, accessRequest.patientId, {
+      isWrite: true,
+    });
 
     const now = new Date();
-    const updated = await prisma.patientAccessRequest.update({
-      where: { id: requestId },
+    if (accessRequest.status !== 'APPROVED' || accessRequest.revokedAt) {
+      throw new AppError(
+        `Cannot revoke session in ${accessRequest.revokedAt ? 'REVOKED' : accessRequest.status} state`,
+        409
+      );
+    }
+    if (accessRequest.expiresAt && accessRequest.expiresAt <= now) {
+      throw new AppError('Cannot revoke a session that has already expired', 409);
+    }
+
+    const patient = accessRequest.patient;
+    const res = await prisma.patientAccessRequest.updateMany({
+      where: {
+        id: requestId,
+        status: 'APPROVED',
+        revokedAt: null,
+      },
       data: {
         status: 'REVOKED',
         revokedAt: now,
       },
     });
+    if (res.count !== 1) {
+      throw new AppError('Access session state changed concurrently and could not be revoked', 409);
+    }
+    const updated = await prisma.patientAccessRequest.findUniqueOrThrow({ where: { id: requestId } });
 
-    // Notify Doctor
     if (accessRequest.doctor?.userId) {
-      const patientDisplayName = patient?.fullName || accessRequest.patient?.fullName || 'The patient';
+      const patientDisplayName = patient?.fullName || 'The patient';
       await NotificationService.createNotification({
         userId: accessRequest.doctor.userId,
         title: '🔒 Access Session Revoked',
@@ -868,7 +1036,6 @@ export class HealthShareService {
       });
     }
 
-    // Socket Event
     emitHealthShareEvent({
       patientId: accessRequest.patientId,
       doctorId: accessRequest.doctorId,
@@ -878,7 +1045,6 @@ export class HealthShareService {
       status: 'REVOKED',
     });
 
-    // Audit Log
     await AuditService.log({
       userId: patientUserId,
       action: 'ACCESS_REVOKED',
@@ -898,22 +1064,19 @@ export class HealthShareService {
   }
 
   /**
-   * 9. DOCTOR: Fetch Patient 360° Data with Strict Backend Authorization & Scope Enforcement
+   * 9. DOCTOR: Fetch Patient 360 Data with Strict Backend Authorization & Scope Enforcement
    * Returns 403 Forbidden if not authorized, expired, or revoked.
    */
   static async getPatient360Data(doctorUserId: string, patientId: string, ipAddress?: string) {
-    // 1. Authenticated user must be a Doctor
-    const doctor = await prisma.doctor.findFirst({
-      where: {
-        OR: [{ userId: doctorUserId }, { id: doctorUserId }],
-      },
+    const doctor = await prisma.doctor.findUnique({
+      where: { userId: doctorUserId },
+      select: { id: true },
     });
 
     if (!doctor) {
       throw new AppError('Only authenticated doctors can access clinical 360 data', 403);
     }
 
-    // 2. Validate target patient exists
     let patient = await prisma.patient.findUnique({
       where: { id: patientId },
       include: {
@@ -944,50 +1107,35 @@ export class HealthShareService {
       throw new AppError('Patient not found', 404);
     }
 
-    // 3. Strict Authorization Check: Active, Approved, Non-Expired, Non-Revoked Request for THIS Doctor
     const now = new Date();
     const activeSession = await prisma.patientAccessRequest.findFirst({
       where: {
         patientId: patient.id,
         doctorId: doctor.id,
         status: 'APPROVED',
+        revokedAt: null,
         expiresAt: { gt: now },
       },
       orderBy: { grantedAt: 'desc' },
     });
 
     if (!activeSession) {
-      throw new AppError('Active patient consent required. Access is not approved, has expired, or was revoked by the patient.', 403);
+      throw new AppError(
+        'Active patient consent required. Access is not approved, has expired, or was revoked by the patient.',
+        403
+      );
     }
 
-    console.log(`[HealthShare] Patient 360 authorized session:`);
-    console.log(`  → shareSessionId: ${activeSession.id}`);
-    console.log(`  → patientId: ${patient.id}`);
-    console.log(`  → userId: ${patient.userId}`);
-    console.log(`  → database patient ID: ${patient.id}`);
-    console.log(`  → patient: ${patient.fullName}`);
-
-    // 4. Parse Approved Permission Scope
-    let approvedScopes: string[] = DEFAULT_PERMISSION_SCOPES;
-    try {
-      if (activeSession.permissionScope) {
-        approvedScopes = JSON.parse(activeSession.permissionScope);
-      }
-    } catch {
-      approvedScopes = DEFAULT_PERMISSION_SCOPES;
-    }
-
+    const approvedScopes = safeParseScopes(activeSession.permissionScope);
     const hasScope = (scopeName: string) =>
       approvedScopes.some((s) => s.toLowerCase() === scopeName.toLowerCase());
 
-    // 5. Gather real MySQL data based on approved scopes ONLY
     let age: number | null = null;
     if (patient.dateOfBirth) {
       const diffMs = Date.now() - new Date(patient.dateOfBirth).getTime();
       age = Math.floor(diffMs / (365.25 * 24 * 60 * 60 * 1000));
     }
 
-    // Basic Info
     const basicInfo = hasScope('Basic Information')
       ? {
           id: patient.id,
@@ -1006,7 +1154,6 @@ export class HealthShareService {
         }
       : null;
 
-    // Vitals
     let vitals: any[] = [];
     if (hasScope('Vitals')) {
       vitals = await prisma.vital.findMany({
@@ -1015,7 +1162,6 @@ export class HealthShareService {
       });
     }
 
-    // Medical Records & Reports
     let medicalRecords: any[] = [];
     let reports: any[] = [];
     if (hasScope('Medical Records') || hasScope('Reports')) {
@@ -1043,7 +1189,6 @@ export class HealthShareService {
       }
     }
 
-    // Prescriptions & Medication History
     let prescriptions: any[] = [];
     let medicationHistory: any[] = [];
     let adherenceData: any = null;
@@ -1063,7 +1208,6 @@ export class HealthShareService {
       }
 
       if (hasScope('Medication History')) {
-        // Collect distinct medicines across prescriptions
         const medMap = new Map<string, any>();
         rawPrescriptions.forEach((rx: any) => {
           rx.items.forEach((item: any) => {
@@ -1082,7 +1226,6 @@ export class HealthShareService {
         });
         medicationHistory = Array.from(medMap.values());
 
-        // Calculate real adherence if reminders or pharmacy orders exist
         const reminders = await prisma.reminder.findMany({
           where: { patientId: patient.id, type: 'MEDICATION' },
         });
@@ -1107,7 +1250,6 @@ export class HealthShareService {
       }
     }
 
-    // Log Audit Event: PATIENT_RECORD_VIEWED
     await AuditService.log({
       userId: doctorUserId,
       action: 'PATIENT_RECORD_VIEWED',

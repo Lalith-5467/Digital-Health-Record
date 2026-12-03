@@ -126,6 +126,10 @@ router.use('/health-shorts', healthShortsRoutes);
 // General Health Topics (public/authenticated read)
 import { getAllHealthTopics } from '../controllers/healthTopic.controller';
 import { authenticate } from '../middleware/auth.middleware';
+import {
+  downloadUploadByIdController,
+  serveUploadByFileNameController,
+} from '../controllers/document.controller';
 router.get('/health-topics', authenticate, getAllHealthTopics);
 
 // Patient Health Topics APIs
@@ -134,8 +138,10 @@ router.use('/patients/:patientId/health-topics', patientHealthTopicRoutes);
 // Shared System Settings APIs
 router.use('/settings', settingsRoutes);
 
-// Secure File Upload APIs
+// Secure File Upload & Authenticated Download APIs
 router.use('/upload', uploadRoutes);
+router.get('/uploads/file/:id', authenticate, downloadUploadByIdController);
+router.get('/uploads/:fileName', authenticate, serveUploadByFileNameController);
 
 // Patient Clinical History, Wellness, Emergency/SOS, Analytics Goals & Checkups
 router.use('/patient-clinical', patientClinicalRoutes);

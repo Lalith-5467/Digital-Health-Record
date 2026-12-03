@@ -7,21 +7,22 @@ export interface QRTokenResponse {
 }
 
 export interface PatientIdentityBasics {
-  id: string;
+  id: string | null;
   fullName: string;
-  gender: string;
-  age: number;
-  bloodGroup: string;
+  gender: string | null;
+  age: number | null;
+  bloodGroup: string | null;
   abhaId: string | null;
+  requiresConsent?: boolean;
 }
 
 export interface DoctorIdentityBasics {
   id: string;
   fullName: string;
-  hospital: string;
+  hospital: string | null;
   speciality: string;
-  qualification: string;
-  licenseNumber: string;
+  qualification: string | null;
+  licenseNumber: string | null;
   department: string;
 }
 
@@ -35,18 +36,18 @@ export interface ValidateQRResponse {
 
 export interface AccessRequestItem {
   id: string;
-  patientId?: string;
+  patientId?: string | null;
   patientName?: string;
-  patientAge?: number;
-  patientGender?: string;
-  patientBloodGroup?: string;
+  patientAge?: number | null;
+  patientGender?: string | null;
+  patientBloodGroup?: string | null;
   patientAbhaId?: string | null;
   doctorId?: string;
   doctorName?: string;
-  doctorHospital?: string;
-  doctorSpeciality?: string;
-  doctorLicense?: string;
-  doctorQualification?: string;
+  doctorHospital?: string | null;
+  doctorSpeciality?: string | null;
+  doctorLicense?: string | null;
+  doctorQualification?: string | null;
   purpose: string;
   permissionScope: string[];
   status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'REVOKED';

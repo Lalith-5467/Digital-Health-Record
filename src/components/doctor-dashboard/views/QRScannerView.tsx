@@ -45,6 +45,8 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
   const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
   const [submittedRequestId, setSubmittedRequestId] = useState<string | null>(null);
   const [requestStatus, setRequestStatus] = useState<'PENDING' | 'APPROVED' | 'REJECTED'>('PENDING');
+  const [approvedPatientId, setApprovedPatientId] = useState<string | null>(null);
+  const [approvedPatientName, setApprovedPatientName] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -562,13 +564,15 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
         const doctorRequests = await healthShareApi.getDoctorRequests();
         if (!isSubscribed) return;
 
-        const match = doctorRequests.find((r) => 
+        const match = doctorRequests.find((r) =>
           (submittedRequestId && r.id === submittedRequestId) ||
-          (r.patientId === validationData.patient.id && (r.status === 'APPROVED' || r.status === 'REJECTED'))
+          (validationData.patient.id && r.patientId === validationData.patient.id && (r.status === 'APPROVED' || r.status === 'REJECTED'))
         );
 
         if (match) {
           if (match.status === 'APPROVED') {
+            if (match.patientId) setApprovedPatientId(match.patientId);
+            if (match.patientName) setApprovedPatientName(match.patientName);
             setRequestStatus('APPROVED');
           } else if (match.status === 'REJECTED') {
             setRequestStatus('REJECTED');
@@ -594,8 +598,10 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
         if (
           !submittedRequestId ||
           event.requestId === submittedRequestId ||
-          event.patientId === validationData.patient.id
+          (validationData.patient.id && event.patientId === validationData.patient.id)
         ) {
+          if (event.patientId) setApprovedPatientId(event.patientId);
+          if ((event as any).data?.patientName) setApprovedPatientName((event as any).data.patientName);
           setRequestStatus('APPROVED');
         }
       } else if (
@@ -605,7 +611,7 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
         if (
           !submittedRequestId ||
           event.requestId === submittedRequestId ||
-          event.patientId === validationData.patient.id
+          (validationData.patient.id && event.patientId === validationData.patient.id)
         ) {
           setRequestStatus('REJECTED');
         }
@@ -622,6 +628,7 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
           const msg = evt.data;
           if (msg?.status === 'APPROVED' || msg?.type === 'health-share:request-approved') {
             if (!submittedRequestId || msg.requestId === submittedRequestId) {
+              if (msg.patientId) setApprovedPatientId(msg.patientId);
               setRequestStatus('APPROVED');
             }
           } else if (msg?.status === 'REJECTED' || msg?.type === 'health-share:request-rejected') {
@@ -852,12 +859,15 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
     setCameraError(null);
     setRequestStatus('PENDING');
     setSubmittedRequestId(null);
+    setApprovedPatientId(null);
+    setApprovedPatientName(null);
     startCamera();
   };
 
   const handleOpenPatient360 = () => {
-    if (validationData?.patient?.id && onScanSuccess) {
-      onScanSuccess(validationData.patient.id);
+    const targetPatientId = approvedPatientId || validationData?.patient?.id;
+    if (targetPatientId && onScanSuccess) {
+      onScanSuccess(targetPatientId);
     } else if (onNavigateToDashboard) {
       onNavigateToDashboard();
     }
@@ -1128,13 +1138,27 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 mt-1 text-xs font-bold text-slate-500 dark:text-slate-400">
-                    <span>{validationData.patient.age.toString().replace(/years?|yrs?/i, '').trim()} {t("doctor.patients.years", "Yrs")}</span>
-                    <span>•</span>
-                    <span>{t(`doctor.patients.${validationData.patient.gender.toLowerCase()}`, validationData.patient.gender)}</span>
-                    <span>•</span>
-                    <span className="text-rose-600 dark:text-rose-400">
-                      {t("doctor.patients.blood_group", "Blood Group")}: {validationData.patient.bloodGroup}
-                    </span>
+                    {validationData.patient.age != null ? (
+                      <>
+                        <span>{String(validationData.patient.age).replace(/years?|yrs?/i, '').trim()} {t("doctor.patients.years", "Yrs")}</span>
+                        {validationData.patient.gender && (
+                          <>
+                            <span>•</span>
+                            <span>{t(`doctor.patients.${validationData.patient.gender.toLowerCase()}`, validationData.patient.gender)}</span>
+                          </>
+                        )}
+                        {validationData.patient.bloodGroup && (
+                          <>
+                            <span>•</span>
+                            <span className="text-rose-600 dark:text-rose-400">
+                              {t("doctor.patients.blood_group", "Blood Group")}: {validationData.patient.bloodGroup}
+                            </span>
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      <span>{t("doctor.scan.consent_protected", "Protected profile unlocks after patient approval")}</span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1280,7 +1304,7 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
                 : t("doctor.scan.sent", "Access Request Sent ✓")}
             </h2>
             <p className="text-sm font-bold text-teal-600 dark:text-teal-400 mt-1">
-              {t("doctor.scan.patient_label", "Patient:")} {validationData.patient.fullName}
+              {t("doctor.scan.patient_label", "Patient:")} {approvedPatientName || validationData.patient.fullName}
             </p>
           </div>
 

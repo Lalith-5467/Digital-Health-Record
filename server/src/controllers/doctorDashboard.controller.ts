@@ -1,10 +1,16 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../config/prisma';
-import { AppointmentStatus, ConsultationStatus } from '@prisma/client';
+import { AppointmentStatus, ConsultationStatus, Role } from '@prisma/client';
+import { ClinicalAuthService } from '../services/clinicalAuth.service';
 
 export const getDashboardData = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    // Resolve authenticated doctor strictly from JWT userId
+    // Resolve authenticated doctor strictly from JWT userId or hospital-scoped Admin target
+    const requestedDoctorId =
+      typeof req.query.doctorId === 'string' && req.query.doctorId.trim()
+        ? req.query.doctorId.trim()
+        : undefined;
+
     let doctor = req.user?.id
       ? await prisma.doctor.findUnique({
           where: { userId: req.user.id },
@@ -12,8 +18,26 @@ export const getDashboardData = async (req: Request, res: Response, next: NextFu
         })
       : null;
 
-    if (!doctor && (req.user?.role === 'ADMIN' || req.user?.role === 'SUPER_ADMIN')) {
-      doctor = await prisma.doctor.findFirst({ include: { user: true } });
+    if (!doctor && req.user?.role === Role.ADMIN) {
+      const managedHospitalId = await ClinicalAuthService.resolveManagedHospitalId(req.user);
+      if (!managedHospitalId) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: Hospital Admin must be assigned to a hospital to access doctor dashboard views',
+        });
+      }
+      doctor = await prisma.doctor.findFirst({
+        where: {
+          hospitalId: managedHospitalId,
+          ...(requestedDoctorId ? { id: requestedDoctorId } : {}),
+        },
+        include: { user: true },
+      });
+    } else if (!doctor && req.user?.role === Role.SUPER_ADMIN) {
+      doctor = await prisma.doctor.findFirst({
+        where: requestedDoctorId ? { id: requestedDoctorId } : undefined,
+        include: { user: true },
+      });
     }
 
     if (!doctor) {

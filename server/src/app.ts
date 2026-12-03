@@ -1,10 +1,9 @@
 import express, { Application, Request, Response } from 'express';
 import cors from 'cors';
-import path from 'path';
 import { config } from './config/env';
 import apiRouter from './routes';
 import { errorHandler } from './middleware/errorHandler';
-import { authenticateUpload } from './middleware/auth.middleware';
+import { serveUploadByFileNameController } from './controllers/document.controller';
 
 const app: Application = express();
 
@@ -44,8 +43,14 @@ app.use(
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Serve uploaded files only to authenticated users
-app.use('/uploads', authenticateUpload, express.static(path.resolve(__dirname, '../uploads')));
+// Serve uploaded files only through database-backed authorization & ownership controls
+app.get('/uploads/:fileName', serveUploadByFileNameController);
+app.use('/uploads', (_req: Request, res: Response) => {
+  res.status(403).json({
+    success: false,
+    message: 'Access denied: Invalid uploaded document path.',
+  });
+});
 
 // Root Gateway Route Handler
 app.get('/', (req: Request, res: Response) => {

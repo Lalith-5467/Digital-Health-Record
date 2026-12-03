@@ -30,7 +30,7 @@ import { ConsentModal } from './components/modals/ConsentModal';
 import { EmergencyQRModal } from './components/modals/EmergencyQRModal';
 import { AuthModal } from './components/modals/AuthModal';
 import { authApi } from './services/dhrApis';
-import { clearAuthToken } from './services/apiClient';
+import { clearAuthToken, clearPortalAuthToken, doesRoleMatchCurrentPortal, getAuthToken, parseJwtRole } from './services/apiClient';
 import { socketService } from './services/socketService';
 import { showGlobalToast } from './components/common/GlobalToastManager';
 import { GlobalNotificationListener } from './components/common/GlobalNotificationListener';
@@ -192,7 +192,12 @@ const getURLPathForRoute = (page: string, navId?: string, userRole: string = 'Pa
 
     if (portal === 'hospital') return `/hospital/${nav}`;
     if (portal === 'admin') {
-      if (pathLower.startsWith('/superadmin') || pathLower.startsWith('/super-admin') || pathLower.startsWith('/super_admin')) {
+      if (
+        userRole === 'Super Admin' ||
+        pathLower.startsWith('/superadmin') ||
+        pathLower.startsWith('/super-admin') ||
+        pathLower.startsWith('/super_admin')
+      ) {
         return `/superadmin/${nav}`;
       }
       return `/admin/${nav}`;
@@ -251,9 +256,34 @@ const getInitialAppState = () => {
     : (rawHash.startsWith('user/') ? rawHash.replace('user/', '') : rawHash.startsWith('pharmacist/') ? rawHash.replace('pharmacist/', '') : rawHash);
 
   const savedNav = localStorage.getItem('app_active_nav_id');
-  const savedUser = localStorage.getItem('app_user');
-  const savedLoggedIn = localStorage.getItem('app_is_logged_in');
-  const token = localStorage.getItem('token') || localStorage.getItem('auth_token') || (isUserPath ? localStorage.getItem('patient_token') : null);
+  const token = getAuthToken();
+  const tokenRole = token ? parseJwtRole(token) : null;
+
+  let savedUser: string | null = null;
+  try {
+    const tabUser = sessionStorage.getItem('tab_app_user');
+    if (tabUser) {
+      const parsedTab = JSON.parse(tabUser);
+      if (!tokenRole || doesRoleMatchCurrentPortal(parsedTab?.role || tokenRole, path)) {
+        savedUser = tabUser;
+      }
+    }
+  } catch {}
+  if (!savedUser) {
+    if (isDoctorPath) savedUser = localStorage.getItem('doctor_user');
+    else if (isUserPath) savedUser = localStorage.getItem('patient_user');
+  }
+  if (!savedUser) {
+    savedUser = localStorage.getItem('app_user');
+  }
+
+  let savedLoggedIn: string | null = null;
+  try {
+    savedLoggedIn = sessionStorage.getItem('tab_is_logged_in');
+  } catch {}
+  if (savedLoggedIn === null) {
+    savedLoggedIn = localStorage.getItem('app_is_logged_in');
+  }
 
   let loggedIn = false;
   let userData: any = null;
@@ -416,7 +446,7 @@ export const App: React.FC = () => {
     const isHospitalPath = pathLower.startsWith('/hospital') || pathLower.startsWith('/hospital-admin');
     const isAdminPath = pathLower.startsWith('/admin');
 
-    const token = localStorage.getItem('token') || localStorage.getItem('auth_token') || localStorage.getItem('patient_token');
+    const token = getAuthToken();
     if (token) {
       authApi.getCurrentUser()
         .then((res) => {
@@ -453,17 +483,23 @@ export const App: React.FC = () => {
               hospitalAffiliation: profile.hospital || (user as any)?.hospitalAffiliation || undefined,
             };
             setUser(refreshedUser);
+            try {
+              sessionStorage.setItem('tab_app_user', JSON.stringify(refreshedUser));
+              sessionStorage.setItem('tab_is_logged_in', 'true');
+            } catch {}
             localStorage.setItem('app_user', JSON.stringify(refreshedUser));
             if (normalizedRole === 'Patient') {
               localStorage.setItem('patient_user', JSON.stringify(refreshedUser));
               localStorage.setItem('patient_user_name', refreshedUser.name);
+            } else if (normalizedRole === 'Doctor') {
+              localStorage.setItem('doctor_user', JSON.stringify(refreshedUser));
             }
             localStorage.setItem('app_is_logged_in', 'true');
           }
         })
-        .catch((err) => {
+        .catch((err: any) => {
           console.warn('Session verification failed, resetting session:', err?.message);
-          if (!isHospitalPath && !isAdminPath) {
+          if (err?.status === 401 || err?.status === 403 || (!isHospitalPath && !isAdminPath)) {
             handleLogout();
           }
         });
@@ -628,13 +664,24 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('app_user_updated', handleUserUpdated);
   }, []);
 
-  // Sync state to localStorage & URL path on change
+  // Sync state to per-tab sessionStorage, role-scoped localStorage & URL path on change
   React.useEffect(() => {
     localStorage.setItem('app_current_page', currentPage);
     localStorage.setItem('app_active_nav_id', initialNavId);
     localStorage.setItem('app_is_logged_in', JSON.stringify(isLoggedIn));
+    try {
+      sessionStorage.setItem('tab_is_logged_in', JSON.stringify(isLoggedIn));
+      if (user) {
+        sessionStorage.setItem('tab_app_user', JSON.stringify(user));
+      } else {
+        sessionStorage.removeItem('tab_app_user');
+      }
+    } catch {}
     if (user) {
       localStorage.setItem('app_user', JSON.stringify(user));
+      const norm = normalizeRole(user.role);
+      if (norm === 'Patient') localStorage.setItem('patient_user', JSON.stringify(user));
+      else if (norm === 'Doctor') localStorage.setItem('doctor_user', JSON.stringify(user));
     } else {
       localStorage.removeItem('app_user');
     }
@@ -793,6 +840,20 @@ export const App: React.FC = () => {
     localStorage.setItem('app_active_nav_id', targetNav);
     localStorage.setItem('app_is_logged_in', 'true');
     localStorage.setItem('app_user', JSON.stringify(newUser));
+    try {
+      sessionStorage.setItem('tab_is_logged_in', 'true');
+      sessionStorage.setItem('tab_app_user', JSON.stringify(newUser));
+    } catch {}
+    if (userRole === 'Patient') {
+      localStorage.setItem('patient_user', JSON.stringify(newUser));
+      localStorage.setItem('patient_user_name', newUser.name);
+    } else if (userRole === 'Doctor') {
+      localStorage.setItem('doctor_user', JSON.stringify(newUser));
+    }
+    const nextUrl = getURLPathForRoute('dashboard', targetNav, userRole, window.location.pathname);
+    if (nextUrl && window.location.pathname !== nextUrl) {
+      window.history.pushState(null, '', nextUrl);
+    }
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
@@ -811,13 +872,13 @@ export const App: React.FC = () => {
   };
 
   const handleLogout = () => {
-    // Revoke server-side UserSession in MySQL before clearing local token
+    // Revoke server-side UserSession in MySQL before clearing ONLY this portal's local token
     authApi.logout().catch(() => {});
 
     // If currently logging out from the hospital management portal, route back to hospital login
     const isHospitalPath = window.location.pathname.toLowerCase().startsWith('/hospital');
 
-    clearAuthToken();
+    clearPortalAuthToken();
     setIsLoggedIn(false);
     setUser(null);
 
@@ -990,7 +1051,7 @@ export const App: React.FC = () => {
       return;
     }
 
-    const token = localStorage.getItem('token') || localStorage.getItem('auth_token');
+    const token = getAuthToken();
     const isActuallyLoggedIn = Boolean(isLoggedIn && token);
 
     // 4. Admin user priority! If user is admin/super-admin or on /admin, ALWAYS route within admin dashboard!
@@ -1139,7 +1200,7 @@ export const App: React.FC = () => {
           ) : currentPage === 'dashboard' ? (
             (() => {
               const currentPortal = getPortalFromPathOrRole(window.location.pathname, user?.role || 'Patient');
-              const token = localStorage.getItem('token') || localStorage.getItem('auth_token');
+              const token = getAuthToken();
               const isActuallyLoggedIn = Boolean(isLoggedIn && token);
 
               if (!isActuallyLoggedIn) {
@@ -1282,7 +1343,7 @@ export const App: React.FC = () => {
                         <Hero 
                           key="hero"
                           onStartJourney={() => {
-                            const token = localStorage.getItem('token') || localStorage.getItem('auth_token');
+                            const token = getAuthToken();
                             const isActuallyLoggedIn = Boolean(isLoggedIn && token);
                             if (isActuallyLoggedIn) {
                               handleNavigate('dashboard');
@@ -1356,7 +1417,7 @@ export const App: React.FC = () => {
                         <FinalCTA 
                           key="cta"
                           onStartJourney={() => {
-                            const token = localStorage.getItem('token') || localStorage.getItem('auth_token');
+                            const token = getAuthToken();
                             const isActuallyLoggedIn = Boolean(isLoggedIn && token);
                             if (isActuallyLoggedIn) {
                               handleNavigate('dashboard');
@@ -1379,7 +1440,7 @@ export const App: React.FC = () => {
           {showHeaderAndFooter && (
             <Footer 
               onNavigate={handleNavigate} 
-              isLoggedIn={Boolean(isLoggedIn && (localStorage.getItem('token') || localStorage.getItem('auth_token')))} 
+              isLoggedIn={Boolean(isLoggedIn && getAuthToken())} 
             />
           )}
 
@@ -1400,6 +1461,7 @@ export const App: React.FC = () => {
           <AuthModal 
             isOpen={authModalOpen} 
             onClose={() => setAuthModalOpen(false)} 
+            onProceedToRegister={() => handleNavigate('register')}
           />
         </div>
       </ThemeProvider>

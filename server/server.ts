@@ -65,8 +65,7 @@ const shutdown = async (signal: string) => {
   }
 
   console.log(`[Server] Received ${signal}; closing connections cleanly...`);
-  const forceExitTimer = setTimeout(() => process.exit(0), 2500);
-  forceExitTimer.unref?.();
+  const forceExitTimer = setTimeout(() => process.exit(0), 1000);
 
   try {
     io.close();
@@ -82,6 +81,7 @@ const shutdown = async (signal: string) => {
     });
     await prisma.$disconnect().catch(() => {});
   } finally {
+    clearTimeout(forceExitTimer);
     if (signal === 'SIGUSR2') {
       process.kill(process.pid, 'SIGUSR2');
     } else {
@@ -100,9 +100,7 @@ process.on('unhandledRejection', (reason) => {
 
 process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
   console.error('[Server] Uncaught Exception:', err);
-  if (err?.code === 'EADDRINUSE' || err?.code === 'EACCES') {
-    process.exit(1);
-  }
+  process.exit(1);
 });
 
 bindServer();

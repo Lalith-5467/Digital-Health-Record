@@ -44,7 +44,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [securityKey, setSecurityKey] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -76,11 +75,17 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
       const res = await authApi.login({
         email: email.trim().toLowerCase(),
         password,
-        ...(securityKey.trim() ? { securityKey: securityKey.trim() } : {}),
-      } as any);
+        portal: selectedRole === 'Super Admin' ? 'SUPER_ADMIN' : 'ADMIN',
+      });
 
       if (res && res.data && res.data.token) {
         const { user, token } = res.data;
+
+        if ((user as any).isHospitalAdmin) {
+          throw new Error(
+            'Hospital Administrators must sign in via the Hospital Portal (/hospital/login).'
+          );
+        }
 
         // Validate the authenticated user actually has admin privileges
         const upperRole = (user.role || '').toUpperCase();
@@ -98,6 +103,11 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
         setAuthToken(token);
         safeLocalStorageSet('token', token);
         safeLocalStorageSet('auth_token', token);
+        if (upperRole === 'SUPER_ADMIN') {
+          safeLocalStorageSet('super_admin_token', token);
+        } else {
+          safeLocalStorageSet('admin_token', token);
+        }
 
         const profile: any = user.profile || {};
         const resolvedRole: 'Admin' | 'Super Admin' = user.role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin';
@@ -116,7 +126,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
         if (onSuccessLogin) {
           onSuccessLogin(userPayload);
         } else {
-          window.location.href = '/admin/dashboard';
+          window.location.href = resolvedRole === 'Super Admin' ? '/superadmin/dashboard' : '/admin/dashboard';
         }
       } else {
         throw new Error(res?.message || 'Failed to authenticate administrator account.');
@@ -300,21 +310,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
                 >
                   {showPassword ? <EyeOff className="w-4 h-4 text-[#00a896]" /> : <Eye className="w-4 h-4" />}
                 </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">Hardware Token / PIN</label>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-[#00a896] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  required
-                  value={securityKey}
-                  onChange={(e) => setSecurityKey(e.target.value)}
-                  placeholder="e.g. SUPER-ROOT-001"
-                  className="w-full h-11 pl-10 pr-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-[#00a896] dark:text-[#00a896] focus:outline-none focus:border-[#00a896] focus:ring-1 focus:ring-[#00a896]"
-                />
               </div>
             </div>
 

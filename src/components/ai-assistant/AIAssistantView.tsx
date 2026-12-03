@@ -25,7 +25,8 @@ import { HealthTopicDrawer } from './HealthTopicDrawer';
 import { ChatHistoryDrawer } from './ChatHistoryDrawer';
 import { SavedHealthNotesModal } from './SavedHealthNotesModal';
 import { AIChatSettingsDrawer } from './AIChatSettingsDrawer';
-import { patientExtendedApi, profileApi } from '../../services/dhrApis';
+import { patientExtendedApi, profileApi, recordApi, dashboardApi } from '../../services/dhrApis';
+import type { AttachableMedicalRecord } from './AIChatArea';
 
 interface UserProfile {
   name: string;
@@ -65,13 +66,30 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
 
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [cachedHealthPrefs, setCachedHealthPrefs] = useState<Record<string, any>>({});
+  const [medicalRecords, setMedicalRecords] = useState<AttachableMedicalRecord[]>([]);
+  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
+  const [visitPrepContext, setVisitPrepContext] = useState<{
+    activeMeds: Array<{ name: string; dosage: string }>;
+    nextAppointmentLabel?: string;
+  }>({ activeMeds: [] });
+
+  const parseMsgMetadata = (raw: any) => {
+    if (!raw) return {};
+    try {
+      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch {
+      return {};
+    }
+  };
 
   const loadAiData = async () => {
     try {
-      const [convRes, notesRes, prefRes] = await Promise.all([
+      const [convRes, notesRes, prefRes, recordsRes, statsRes] = await Promise.all([
         patientExtendedApi.getAiConversations().catch(() => null),
         patientExtendedApi.getSavedHealthNotes().catch(() => null),
         profileApi.getPreferences().catch(() => null),
+        recordApi.getMedicalRecords().catch(() => null),
+        dashboardApi.getStats().catch(() => null),
       ]);
       if (convRes?.data && Array.isArray(convRes.data)) {
         setChatHistory(
@@ -79,12 +97,18 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
             id: c.id,
             title: c.title || 'Health Consultation',
             date: c.updatedAt ? new Date(c.updatedAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : 'Recent',
-            messages: (c.messages || []).map((m: any) => ({
-              id: m.id,
-              sender: m.sender === 'assistant' ? 'ai' : 'user',
-              content: m.text,
-              timestamp: m.createdAt ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
-            })),
+            messages: (c.messages || []).map((m: any) => {
+              const meta = parseMsgMetadata(m.metadataJson);
+              return {
+                id: m.id,
+                sender: m.sender === 'assistant' ? 'ai' : 'user',
+                content: m.text,
+                timestamp: m.createdAt ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+                suggestedQuestions: Array.isArray(meta.suggestedQuestions) ? meta.suggestedQuestions : undefined,
+                isEmergencyAlert: Boolean(meta.isEmergency),
+                attachedRecord: meta.attachedRecord || null,
+              };
+            }),
           }))
         );
       }
@@ -97,6 +121,30 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
             date: n.createdAt ? new Date(n.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : 'Recent',
           }))
         );
+      }
+      if (recordsRes?.data && Array.isArray(recordsRes.data)) {
+        setMedicalRecords(
+          recordsRes.data.slice(0, 12).map((r: any) => ({
+            id: r.id,
+            title: r.title,
+            type: r.type,
+            recordDate: r.recordDate || r.createdAt,
+            status: r.status,
+          }))
+        );
+      }
+      if (statsRes?.data) {
+        const meds = Array.isArray(statsRes.data.activeMedications)
+          ? statsRes.data.activeMedications.map((m: any) => ({
+              name: m.name,
+              dosage: `${m.dosage || ''} ${m.unit || ''}`.trim(),
+            }))
+          : [];
+        const nextAppt = statsRes.data.nextAppointment;
+        const nextApptLabel = nextAppt
+          ? `${new Date(nextAppt.appointmentDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} · Dr. ${nextAppt.doctor?.fullName || 'Clinician'}`
+          : undefined;
+        setVisitPrepContext({ activeMeds: meds, nextAppointmentLabel: nextApptLabel });
       }
       const healthPrefs = prefRes?.data?.health;
       if (healthPrefs && typeof healthPrefs === 'object') {
@@ -118,12 +166,22 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
   };
 
   const handleSendMessage = async (userText: string) => {
+    const trimmed = userText.trim();
+    if (!trimmed) return;
+
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const activeRecord = medicalRecords.find((r) => r.id === selectedRecordId) || null;
+    const recordIdToAnalyze = selectedRecordId || undefined;
+    if (selectedRecordId) {
+      setSelectedRecordId(null);
+    }
+
     const userMsg: ChatMessage = {
       id: `MSG-${Date.now()}-USER`,
       sender: 'user',
-      content: userText,
-      timestamp: timeStr
+      content: trimmed,
+      timestamp: timeStr,
+      attachedRecord: activeRecord,
     };
 
     const newMessages = [...messages, userMsg];
@@ -132,36 +190,77 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
 
     let convId = activeConversationId;
     try {
-      if (!convId) {
-        const created = await patientExtendedApi.createAiConversation({ title: userText.slice(0, 45) });
+      if (!convId && settings.saveHistory) {
+        const created = await patientExtendedApi.createAiConversation({ title: trimmed.slice(0, 45) });
         convId = created?.data?.id || null;
         if (convId) setActiveConversationId(convId);
       }
-      if (convId) {
-        await patientExtendedApi.postAiMessage(convId, 'user', userText);
+      if (convId && settings.saveHistory) {
+        await patientExtendedApi.postAiMessage(
+          convId,
+          'user',
+          trimmed,
+          activeRecord ? { attachedRecord: activeRecord } : undefined
+        );
       }
     } catch {}
 
-    setTimeout(async () => {
-      setIsTyping(false);
-      const generated = generateDemoAIResponse(userText, settings.responseStyle, settings.language);
-      const aiMsg: ChatMessage = {
-        id: `MSG-${Date.now()}-AI`,
-        sender: 'ai',
-        content: generated.content,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        suggestedQuestions: generated.questions,
-        isEmergencyAlert: generated.isEmergency
-      };
+    let replyContent = '';
+    let suggestedQuestions: string[] = [];
+    let isEmergency = false;
+    let attachedRecordMeta = activeRecord;
 
-      const finalMessages = [...newMessages, aiMsg];
-      setMessages(finalMessages);
+    try {
+      const res = await patientExtendedApi.askAiCompanion({
+        message: trimmed,
+        responseStyle: settings.responseStyle,
+        language: settings.language,
+        medicalRecordId: recordIdToAnalyze,
+        conversationHistory: newMessages.slice(-6).map((m) => ({
+          sender: m.sender === 'ai' ? 'assistant' : 'user',
+          text: m.content,
+        })),
+      });
 
-      if (convId) {
-        await patientExtendedApi.postAiMessage(convId, 'assistant', generated.content).catch(() => {});
-        await loadAiData();
+      if (res?.data?.reply) {
+        replyContent = res.data.reply;
+        suggestedQuestions = Array.isArray(res.data.suggestedQuestions) ? res.data.suggestedQuestions : [];
+        isEmergency = Boolean(res.data.isEmergency);
+        attachedRecordMeta = res.data.attachedRecord || activeRecord;
       }
-    }, 600);
+    } catch {}
+
+    if (!replyContent) {
+      const fallback = generateDemoAIResponse(trimmed, settings.responseStyle, settings.language);
+      replyContent = fallback.content;
+      suggestedQuestions = fallback.questions;
+      isEmergency = fallback.isEmergency;
+    }
+
+    setIsTyping(false);
+
+    const aiMsg: ChatMessage = {
+      id: `MSG-${Date.now()}-AI`,
+      sender: 'ai',
+      content: replyContent,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      suggestedQuestions,
+      isEmergencyAlert: isEmergency,
+      attachedRecord: attachedRecordMeta,
+    };
+
+    setMessages([...newMessages, aiMsg]);
+
+    if (convId && settings.saveHistory) {
+      await patientExtendedApi
+        .postAiMessage(convId, 'assistant', replyContent, {
+          suggestedQuestions,
+          isEmergency,
+          attachedRecord: attachedRecordMeta,
+        })
+        .catch(() => {});
+      await loadAiData();
+    }
   };
 
   const handleNewChat = () => {
@@ -286,14 +385,14 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
       <div className="space-y-3 pb-2">
         <PageHeader
           title={t('ai.title', 'AI Health Assistant')}
-          subtitle={t('ai.subtitle', 'Your smart healthcare companion for everyday health guidance and appointment prep.')}
-          badgeText={t('ai.badge', 'Demo Assistant Mode')}
+          subtitle={t('ai.subtitle', 'Context-aware clinical companion grounded in your medical records and schedule.')}
+          badgeText={t('ai.badge', 'Clinical AI Companion')}
           badgeIcon={<ShieldCheck className="w-3.5 h-3.5" />}
           rightElement={
             <div className="flex items-center gap-3">
               <button
                 onClick={() => onNavigate('more-features')}
-                className="px-4 py-2.5 rounded-xl font-extrabold text-xs text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 transition-colors flex items-center gap-2 cursor-pointer shadow-sm"
+                className="px-4 py-2.5 rounded-xl font-bold text-xs text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition-colors flex items-center gap-2 cursor-pointer shadow-xs"
               >
                 <span>{t('ai.back_to_features', 'Back to Features')}</span>
               </button>
@@ -302,26 +401,27 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
         />
 
         {/* DISCLAIMER BANNER */}
-        <div className="p-3 bg-slate-100 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl text-[11px] text-slate-700 dark:text-slate-300 flex items-center gap-2 font-mono shadow-sm">
-          <ShieldCheck className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0" />
-          <span>{t('ai.disclaimer', 'This AI assistant provides general health information and is not a substitute for a qualified healthcare professional.')}</span>
+        <div className="px-4 py-3 bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-2.5 shadow-xs">
+          <ShieldCheck className="w-4 h-4 text-[#00a896] dark:text-cyan-400 shrink-0" />
+          <span>{t('ai.disclaimer', 'Provides educational health guidance grounded in your stored profile. Does not replace evaluation by a licensed clinician.')}</span>
         </div>
       </div>
 
       {/* 2. 3-COLUMN DESKTOP / RESPONSIVE LAYOUT */}
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* LEFT COLUMN: AI ASSISTANT SIDEBAR */}
-        <div className="lg:col-span-1 space-y-4">
+        <div className="lg:col-span-3">
           <AIAssistantProfileSidebar
             onNewChat={handleNewChat}
             onOpenSavedNotes={() => setSavedNotesModalOpen(true)}
             topics={HEALTH_TOPICS_DATABASE}
             onSelectTopic={(t) => setSelectedTopic(t)}
+            savedNotesCount={savedNotes.length}
           />
         </div>
 
         {/* CENTER COLUMN: MAIN CHAT CONVERSATION AREA */}
-        <div className="lg:col-span-2">
+        <div className="lg:col-span-6">
           <AIChatArea
             messages={messages}
             isTyping={isTyping}
@@ -336,11 +436,17 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
             onRegenerate={handleRegenerate}
             onNavigateSOS={() => onNavigate('emergency')}
             onNavigateHospitals={() => onNavigate('hospitals')}
+            medicalRecords={medicalRecords}
+            selectedRecordId={selectedRecordId}
+            onSelectRecordId={setSelectedRecordId}
+            onNotify={showToast}
+            responseStyle={settings.responseStyle}
+            languageLabel={settings.language}
           />
         </div>
 
         {/* RIGHT COLUMN: HEALTH SNAPSHOT & INSIGHTS PANEL */}
-        <div className="lg:col-span-1">
+        <div className="lg:col-span-3">
           <HealthSnapshotInsightsPanel
             onNavigate={onNavigate}
             onSaveTip={handleSaveTip}
@@ -354,6 +460,8 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
         onClose={() => setDoctorPrepOpen(false)}
         onSaveQuestionsNote={handleSaveDoctorQuestions}
         onCopyText={handleCopyText}
+        activeMeds={visitPrepContext.activeMeds}
+        nextAppointmentLabel={visitPrepContext.nextAppointmentLabel}
       />
 
       <MedicalTermExplainerModal
@@ -423,19 +531,40 @@ export const AIAssistantView: React.FC<AIAssistantViewProps> = ({
             showToast('Failed to save AI settings');
           }
 
-          // Instantly update current AI message in newly selected style
+          // Re-generate current AI reply in newly selected style/language from backend
           if (messages.length > 0) {
-            const lastUserIndex = messages.map(m => m.sender).lastIndexOf('user');
+            const lastUserIndex = messages.map((m) => m.sender).lastIndexOf('user');
             if (lastUserIndex !== -1) {
-              const userText = messages[lastUserIndex].content;
-              const regenerated = generateDemoAIResponse(userText, newS.responseStyle, newS.language);
+              const lastUserMsg = messages[lastUserIndex];
+              let nextContent = '';
+              let nextQuestions: string[] = [];
+              let nextEmergency = false;
+              try {
+                const res = await patientExtendedApi.askAiCompanion({
+                  message: lastUserMsg.content,
+                  responseStyle: newS.responseStyle,
+                  language: newS.language,
+                  medicalRecordId: lastUserMsg.attachedRecord?.id,
+                });
+                if (res?.data?.reply) {
+                  nextContent = res.data.reply;
+                  nextQuestions = Array.isArray(res.data.suggestedQuestions) ? res.data.suggestedQuestions : [];
+                  nextEmergency = Boolean(res.data.isEmergency);
+                }
+              } catch {}
+              if (!nextContent) {
+                const fallback = generateDemoAIResponse(lastUserMsg.content, newS.responseStyle, newS.language);
+                nextContent = fallback.content;
+                nextQuestions = fallback.questions;
+                nextEmergency = fallback.isEmergency;
+              }
               const updatedMessages = messages.map((m, idx) => {
                 if (idx === lastUserIndex + 1 && m.sender === 'ai') {
                   return {
                     ...m,
-                    content: regenerated.content,
-                    suggestedQuestions: regenerated.questions,
-                    isEmergencyAlert: regenerated.isEmergency
+                    content: nextContent,
+                    suggestedQuestions: nextQuestions,
+                    isEmergencyAlert: nextEmergency,
                   };
                 }
                 return m;

@@ -26,6 +26,8 @@ export interface DbUserItem {
   department: string;
   hospital?: string;
   status: 'Active' | 'Inactive';
+  approvalStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
+  emailVerified?: boolean;
   abhaId?: string | null;
   lastLogin: string;
   createdDate: string;
@@ -178,6 +180,8 @@ export const AdminUserManagementView: React.FC = () => {
             department: dept,
             hospital: hosp,
             status: u.status === 'ACTIVE' || u.isActive ? 'Active' : 'Inactive',
+            approvalStatus: (u.profileApprovalStatus || u.approvalStatus || (u.isActive ? 'APPROVED' : 'PENDING_REVIEW')) as DbUserItem['approvalStatus'],
+            emailVerified: Boolean(u.emailVerified),
             abhaId: u.abhaId || null,
             lastLogin: 'Active session',
             createdDate: u.createdAt ? new Date(u.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '01 Sep 2026',
@@ -266,6 +270,22 @@ export const AdminUserManagementView: React.FC = () => {
       fetchUsers();
     } catch (err: any) {
       showToast(err.message || 'Error updating status.', 'error');
+    }
+  };
+
+  // 4b. Approve / Reject pending registration
+  const handleApprovalDecision = async (id: string, decision: 'APPROVED' | 'REJECTED', name: string) => {
+    try {
+      await adminApi.updateUserApproval(id, decision);
+      showToast(
+        decision === 'APPROVED'
+          ? `Account "${name}" approved and activated.`
+          : `Account "${name}" rejected and access blocked.`,
+        'success'
+      );
+      fetchUsers();
+    } catch (err: any) {
+      showToast(err.message || 'Error updating approval status.', 'error');
     }
   };
 
@@ -491,14 +511,25 @@ export const AdminUserManagementView: React.FC = () => {
 
                     {/* Status */}
                     <td className="py-3.5 px-4 align-middle text-center whitespace-nowrap">
-                      <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
-                        u.status === 'Active'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60'
-                          : 'bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
-                      }`}>
-                        <span className={`w-1.5 h-1.5 rounded-full ${u.status === 'Active' ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                        {u.status}
-                      </span>
+                      <div className="inline-flex flex-col items-center gap-1">
+                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                          u.status === 'Active'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60'
+                            : 'bg-slate-100 text-slate-600 border-slate-200/80 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+                        }`}>
+                          <span className={`w-1.5 h-1.5 rounded-full ${u.status === 'Active' ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                          {u.status}
+                        </span>
+                        {u.approvalStatus && u.approvalStatus !== 'APPROVED' && (
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
+                            u.approvalStatus === 'PENDING_REVIEW'
+                              ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/50'
+                              : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/50'
+                          }`}>
+                            {u.approvalStatus === 'PENDING_REVIEW' ? 'Pending Review' : u.approvalStatus}
+                          </span>
+                        )}
+                      </div>
                     </td>
 
                     {/* Created Date */}
@@ -509,6 +540,26 @@ export const AdminUserManagementView: React.FC = () => {
                     {/* Actions */}
                     <td className="py-3.5 px-5 align-middle text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/60 shadow-2xs">
+                        {u.approvalStatus === 'PENDING_REVIEW' && (
+                          <>
+                            <button
+                              onClick={() => handleApprovalDecision(u.id, 'APPROVED', u.name)}
+                              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 shadow-xs transition-all cursor-pointer"
+                              title="Approve Pending Account"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Approve</span>
+                            </button>
+                            <button
+                              onClick={() => handleApprovalDecision(u.id, 'REJECTED', u.name)}
+                              className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1 shadow-xs transition-all cursor-pointer"
+                              title="Reject Pending Account"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>Reject</span>
+                            </button>
+                          </>
+                        )}
                         
                         {/* Edit Button */}
                         <button

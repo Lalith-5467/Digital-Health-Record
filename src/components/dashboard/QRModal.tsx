@@ -4,6 +4,7 @@ import { X, Copy, Check, ShieldCheck, Download, UserCheck, RefreshCw, AlertCircl
 import QRCode from 'qrcode';
 import { ABDMQRCodeSVG } from '../common/ABDMQRCodeSVG';
 import { healthShareApi } from '../../services/healthShareApi';
+import { getAuthToken, parseJwtRole } from '../../services/apiClient';
 import { useLanguage } from '../../context/LanguageContext';
 
 interface QRModalProps {
@@ -34,6 +35,15 @@ export const QRModal: React.FC<QRModalProps> = ({
   const effectiveUserName = userName || 'Patient';
 
   const fetchSecureToken = useCallback(async (regenerate = false) => {
+    const token = getAuthToken();
+    const role = token ? parseJwtRole(token) : null;
+    if (!token || !['PATIENT', 'ADMIN', 'SUPER_ADMIN', 'CAREGIVER'].includes(role || '')) {
+      setQrToken('');
+      setExpiresAt(null);
+      setError('Patient session not active in this portal. Please sign in as the Patient to view or generate your Health QR.');
+      return;
+    }
+
     setIsRefreshing(true);
     setError(null);
     try {

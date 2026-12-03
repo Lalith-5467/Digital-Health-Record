@@ -27,6 +27,7 @@ export interface StaffMember {
   licenseNumber: string;
   experienceYears?: number | null;
   status: 'Active' | 'Suspended';
+  approvalStatus?: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
 }
 
 export const AdminStaffManagementView: React.FC<AdminStaffManagementViewProps> = ({ type, defaultHospital }) => {
@@ -194,6 +195,7 @@ export const AdminStaffManagementView: React.FC<AdminStaffManagementViewProps> =
         const mapped: StaffMember[] = raw.map((u: any) => {
           const isStaffActive = u.isActive === true || u.status === 'ACTIVE' || u.status === 'Active' || u.status === 'On Duty';
           const baseStatus: 'Active' | 'Suspended' = isStaffActive ? 'Active' : 'Suspended';
+          const approvalStatus = (u.profileApprovalStatus || u.approvalStatus || (isStaffActive ? 'APPROVED' : 'PENDING_REVIEW')) as StaffMember['approvalStatus'];
 
           if (type === 'doctor') {
             const doc = u.doctor || u.profile || {};
@@ -207,6 +209,7 @@ export const AdminStaffManagementView: React.FC<AdminStaffManagementViewProps> =
               email: u.email,
               phone: u.phoneNumber || 'Not registered',
               status: baseStatus,
+              approvalStatus,
             };
           } else if (type === 'nurse') {
             const n = u.nurse || u.profile || {};
@@ -219,6 +222,7 @@ export const AdminStaffManagementView: React.FC<AdminStaffManagementViewProps> =
               email: u.email,
               phone: u.phoneNumber || 'Not registered',
               status: baseStatus,
+              approvalStatus,
             };
           } else if (type === 'pharmacist') {
             const p = u.pharmacist || u.profile || {};
@@ -232,6 +236,7 @@ export const AdminStaffManagementView: React.FC<AdminStaffManagementViewProps> =
               email: u.email,
               phone: u.phoneNumber || 'Not registered',
               status: baseStatus,
+              approvalStatus,
             };
           } else {
             const c = u.caregiver || u.profile || {};
@@ -244,6 +249,7 @@ export const AdminStaffManagementView: React.FC<AdminStaffManagementViewProps> =
               email: u.email,
               phone: u.phoneNumber || c.phone || 'Not registered',
               status: baseStatus,
+              approvalStatus,
             };
           }
         });
@@ -338,6 +344,32 @@ export const AdminStaffManagementView: React.FC<AdminStaffManagementViewProps> =
       window.dispatchEvent(new CustomEvent('admin_stats_updated'));
     } catch (err: any) {
       showToast(err?.message || `Failed to update status for ${s.name}.`, 'error');
+    }
+  };
+
+  const handleApproveStaff = async (s: StaffMember, decision: 'APPROVED' | 'REJECTED') => {
+    try {
+      await adminApi.updateUserApproval(s.id, decision);
+      setStaffList(prev =>
+        prev.map(item =>
+          item.id === s.id
+            ? {
+                ...item,
+                status: decision === 'APPROVED' ? 'Active' : 'Suspended',
+                approvalStatus: decision,
+              }
+            : item
+        )
+      );
+      showToast(
+        decision === 'APPROVED'
+          ? `${roleLabel} "${s.name}" approved and activated.`
+          : `${roleLabel} "${s.name}" rejected.`,
+        'success'
+      );
+      window.dispatchEvent(new CustomEvent('admin_stats_updated'));
+    } catch (err: any) {
+      showToast(err?.message || `Failed to update approval for ${s.name}.`, 'error');
     }
   };
 
@@ -620,26 +652,59 @@ export const AdminStaffManagementView: React.FC<AdminStaffManagementViewProps> =
                       </span>
                     </td>
 
-                    {/* INTERACTIVE DUTY STATUS TOGGLE */}
+                    {/* INTERACTIVE DUTY STATUS & APPROVAL TOGGLE */}
                     <td className="py-4 px-4 align-middle text-center whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleStatus(s)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border transition-all cursor-pointer shadow-2xs hover:scale-105 active:scale-95 ${
-                          s.status === 'Active'
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-700 hover:bg-emerald-100'
-                            : 'bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-700 hover:bg-rose-100'
-                        }`}
-                        title="Click to toggle status (Active / Suspended)"
-                      >
-                        <span className={`w-2 h-2 rounded-full ${s.status === 'Active' ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
-                        <span>{s.status}</span>
-                      </button>
+                      <div className="inline-flex flex-col items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleStatus(s)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border transition-all cursor-pointer shadow-2xs hover:scale-105 active:scale-95 ${
+                            s.status === 'Active'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-700 hover:bg-emerald-100'
+                              : 'bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-700 hover:bg-rose-100'
+                          }`}
+                          title="Click to toggle status (Active / Suspended)"
+                        >
+                          <span className={`w-2 h-2 rounded-full ${s.status === 'Active' ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
+                          <span>{s.status}</span>
+                        </button>
+                        {s.approvalStatus && s.approvalStatus !== 'APPROVED' && (
+                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
+                            s.approvalStatus === 'PENDING_REVIEW'
+                              ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/50'
+                              : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/50'
+                          }`}>
+                            {s.approvalStatus === 'PENDING_REVIEW' ? 'Pending Approval' : s.approvalStatus}
+                          </span>
+                        )}
+                      </div>
                     </td>
 
-                    {/* Colored Action Buttons (Edit, Delete) */}
+                    {/* Colored Action Buttons (Approve/Reject, Edit, Delete) */}
                     <td className="py-4 pl-2 pr-6 align-middle text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/60 shadow-2xs">
+                        {s.approvalStatus === 'PENDING_REVIEW' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleApproveStaff(s, 'APPROVED')}
+                              className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-600 hover:shadow-xs transition-all cursor-pointer hover:scale-105 active:scale-95"
+                              title={`Approve ${roleLabel.toLowerCase()} account`}
+                              aria-label={`Approve ${roleLabel.toLowerCase()}`}
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleApproveStaff(s, 'REJECTED')}
+                              className="p-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white border border-rose-600 hover:shadow-xs transition-all cursor-pointer hover:scale-105 active:scale-95"
+                              title={`Reject ${roleLabel.toLowerCase()} account`}
+                              aria-label={`Reject ${roleLabel.toLowerCase()}`}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
                         <button
                           onClick={() => openEditModal(s)}
                           className="p-1.5 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-[#00796b] dark:text-teal-300 border border-teal-200/80 dark:border-teal-800/60 hover:bg-[#00a896] hover:text-white hover:border-[#00a896] hover:shadow-xs transition-all cursor-pointer hover:scale-105 active:scale-95"

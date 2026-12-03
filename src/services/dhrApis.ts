@@ -154,11 +154,11 @@ export interface NotificationEntity {
 // ==========================================
 
 export const authApi = {
-  login: (credentials: { email: string; password: string }) =>
+  login: (credentials: { email: string; password: string; portal?: string }) =>
     apiClient.post<{ user: UserAccount; token: string }>('/auth/login', credentials),
 
   register: (userData: any) =>
-    apiClient.post<{ user: UserAccount; token: string }>('/auth/register', userData),
+    apiClient.post<{ user: UserAccount; token: string; requiresApproval?: boolean }>('/auth/register', userData),
 
   getCurrentUser: () =>
     apiClient.get<UserAccount>('/auth/me'),
@@ -479,6 +479,11 @@ export const adminApi = {
   updateUser: (id: string, userData: any) => apiClient.put<any>(`/admin/users/${id}`, userData),
   deleteUser: (id: string) => apiClient.delete<any>(`/admin/users/${id}`),
   updateUserStatus: (id: string, status: string) => apiClient.patch<any>(`/admin/users/${id}/status`, { status }),
+  updateUserApproval: (
+    id: string,
+    approvalStatus: 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | 'SUSPENDED',
+    reason?: string
+  ) => apiClient.patch<any>(`/admin/users/${id}/approval`, { approvalStatus, reason }),
   updateUserRole: (id: string, role: string) => apiClient.patch<any>(`/admin/users/${id}/role`, { role }),
   resetPassword: (id: string, password?: string) => apiClient.post<any>(`/admin/users/${id}/reset-password`, { password }),
   getAuditLogs: (params?: { page?: number; limit?: number; module?: string; action?: string; search?: string; startDate?: string; endDate?: string }) => {
@@ -818,6 +823,20 @@ export const patientExtendedApi = {
     apiClient.post<any>('/patient-extended/ai/conversations', data || {}),
   postAiMessage: (conversationId: string, sender: 'user' | 'assistant', text: string, metadata?: any) =>
     apiClient.post<any>(`/patient-extended/ai/conversations/${conversationId}/messages`, { sender, text, metadata }),
+  askAiCompanion: (data: {
+    message: string;
+    responseStyle?: 'Simple' | 'Detailed' | 'Professional';
+    language?: 'English' | 'Tamil' | 'Hindi';
+    medicalRecordId?: string;
+    conversationHistory?: Array<{ sender: string; text: string }>;
+  }) =>
+    apiClient.post<{
+      reply: string;
+      isEmergency: boolean;
+      category: string;
+      suggestedQuestions: string[];
+      attachedRecord?: { id: string; title: string; type: string; recordDate: string } | null;
+    }>('/patient-extended/ai/respond', data),
   deleteAiConversation: (id: string) => apiClient.delete(`/patient-extended/ai/conversations/${id}`),
   getSavedHealthNotes: () => apiClient.get<any[]>('/patient-extended/ai/notes'),
   createSavedHealthNote: (data: { title: string; content: string; category?: string }) =>

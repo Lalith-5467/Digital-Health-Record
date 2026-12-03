@@ -7,7 +7,7 @@ export const getDoctorPatientsController = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const data = await ClinicalService.getDoctorPatients(req.user!.id);
+    const data = await ClinicalService.getDoctorPatients(req.user!);
     res.status(200).json({ success: true, data });
   } catch (error) {
     next(error);
@@ -20,7 +20,7 @@ export const getNurseCareRequestsController = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const data = await ClinicalService.getNurseCareRequests(req.user!.id);
+    const data = await ClinicalService.getNurseCareRequests(req.user!);
     res.status(200).json({ success: true, data });
   } catch (error) {
     next(error);

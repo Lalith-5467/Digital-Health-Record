@@ -30,6 +30,11 @@ export const errorHandler = (
       message = 'This ABHA ID is already linked to another account. Please use a different ABHA ID or leave it empty.';
     } else if (typeof target === 'string' && target.includes('email')) {
       message = 'An account with this email address already exists.';
+    } else if (
+      (Array.isArray(target) && target.includes('licenseNumber')) ||
+      (typeof target === 'string' && target.includes('licenseNumber'))
+    ) {
+      message = 'This professional license or registration number is already linked to another account.';
     } else {
       message = 'A record with these unique details already exists. Please review your input.';
     }

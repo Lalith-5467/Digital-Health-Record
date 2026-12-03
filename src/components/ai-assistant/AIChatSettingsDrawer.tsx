@@ -33,12 +33,12 @@ export const AIChatSettingsDrawer: React.FC<AIChatSettingsDrawerProps> = ({
         {/* HEADER */}
         <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-4 shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-600 dark:text-purple-400 font-bold shadow-xs">
+            <div className="w-10 h-10 rounded-2xl bg-indigo-500/12 border border-indigo-500/25 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
               <Settings className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">AI Assistant Settings</h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">Response style, export, and privacy controls</p>
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">AI Assistant Settings</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Response style, export, and privacy controls</p>
             </div>
           </div>
 
@@ -86,20 +86,41 @@ export const AIChatSettingsDrawer: React.FC<AIChatSettingsDrawerProps> = ({
             </select>
           </div>
 
+          {/* SAVE HISTORY TOGGLE */}
+          <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-200 dark:border-slate-800">
+            <div>
+              <h4 className="font-bold text-slate-900 dark:text-white text-xs">Save Conversation History</h4>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Persist chats to your encrypted patient account</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ ...settings, saveHistory: !settings.saveHistory })}
+              className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer ${
+                settings.saveHistory ? 'bg-[#00a896]' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                  settings.saveHistory ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
           {/* EXPORT CONVERSATION */}
           <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3 font-sans">
-            <h4 className="font-extrabold text-slate-900 dark:text-white text-xs">Export Conversation Log</h4>
+            <h4 className="font-bold text-slate-900 dark:text-white text-xs">Export Conversation Log</h4>
             <div className="flex gap-2">
               <button
                 onClick={() => onExportChat('txt')}
-                className="flex-1 py-2.5 px-3 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-cyan-300 font-extrabold border border-slate-300 dark:border-slate-700 cursor-pointer flex items-center justify-center gap-1.5 shadow-xs"
+                className="flex-1 py-2.5 px-3 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-cyan-300 font-bold border border-slate-300 dark:border-slate-700 cursor-pointer flex items-center justify-center gap-1.5 shadow-xs"
               >
                 <Download className="w-4 h-4" />
                 <span>Export TXT</span>
               </button>
               <button
                 onClick={() => onExportChat('json')}
-                className="flex-1 py-2.5 px-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-slate-900 dark:text-white font-extrabold cursor-pointer flex items-center justify-center gap-1.5 shadow-md"
+                className="flex-1 py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer flex items-center justify-center gap-1.5 shadow-sm"
               >
                 <Download className="w-4 h-4" />
                 <span>Export JSON</span>
@@ -109,17 +130,17 @@ export const AIChatSettingsDrawer: React.FC<AIChatSettingsDrawerProps> = ({
 
           {/* CLEAR AI DATA */}
           <div className="p-4 bg-rose-50 dark:bg-slate-950 rounded-2xl border border-rose-200 dark:border-rose-500/30 space-y-2 font-sans">
-            <h4 className="font-extrabold text-rose-700 dark:text-rose-400 text-xs flex items-center gap-1.5">
+            <h4 className="font-bold text-rose-700 dark:text-rose-400 text-xs flex items-center gap-1.5">
               <Trash2 className="w-4 h-4" />
-              <span>Clear AI Assistant Cache</span>
+              <span>Clear Saved AI History & Notes</span>
             </h4>
-            <p className="text-[11px] text-slate-600 dark:text-slate-400 font-medium">Purge local chat history and saved AI health notes</p>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400">Delete saved chat history and health notes from your account</p>
             <button
               onClick={() => {
                 onClearAIData();
                 onClose();
               }}
-              className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold cursor-pointer transition-colors shadow-sm"
+              className="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer transition-colors shadow-sm"
             >
               Clear AI Data
             </button>

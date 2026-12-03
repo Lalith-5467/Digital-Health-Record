@@ -14,6 +14,7 @@ import {
   updateUserController,
   deleteUserController,
   updateUserStatusController,
+  updateUserApprovalController,
   updateUserRoleController,
   resetUserPasswordController,
   getAuditLogsController,
@@ -94,6 +95,15 @@ router.patch(
   requirePermission('Manage User Accounts'),
   requireWritePermission,
   updateUserStatusController
+);
+
+// 6b. Approve, reject, or suspend pending clinical/provider accounts (ADMIN & SUPER_ADMIN - Write required)
+router.patch(
+  '/users/:id/approval',
+  requireRole(Role.ADMIN, Role.SUPER_ADMIN),
+  requirePermission('Manage User Accounts'),
+  requireWritePermission,
+  updateUserApprovalController
 );
 
 // 7. Update user role (ROOT ORIGINAL SUPER_ADMIN ONLY - Strict Root Check)

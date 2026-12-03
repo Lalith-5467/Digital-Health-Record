@@ -3,11 +3,12 @@ import multer, { FileFilterCallback } from 'multer';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import { Role } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { PUBLIC_ASSET_CATEGORIES, UPLOAD_DIR } from '../services/documentAuth.service';
 
-const uploadDir = path.resolve(__dirname, '../../uploads');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
+if (!fs.existsSync(UPLOAD_DIR)) {
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
 
 const MIME_TO_EXT: Record<string, string> = {
@@ -26,7 +27,7 @@ const ALLOWED_MIME_TYPES = new Set(Object.keys(MIME_TO_EXT));
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
-    cb(null, uploadDir);
+    cb(null, UPLOAD_DIR);
   },
   filename: (_req, file, cb) => {
     const safeExt = MIME_TO_EXT[file.mimetype.toLowerCase()] || '.bin';
@@ -62,7 +63,7 @@ export const uploadFileHandler = async (req: Request, res: Response, next: NextF
       if (err.code === 'LIMIT_FILE_SIZE') {
         res.status(400).json({
           success: false,
-          message: 'File size exceeds 5MB limit.',
+          message: 'File size exceeds 50MB limit.',
         });
         return;
       }
@@ -87,9 +88,38 @@ export const uploadFileHandler = async (req: Request, res: Response, next: NextF
       return;
     }
 
+    const cleanupOrphanFile = () => {
+      try {
+        if (req.file?.path && fs.existsSync(req.file.path)) {
+          fs.unlinkSync(req.file.path);
+        }
+      } catch {
+        // ignore cleanup failure
+      }
+    };
+
     try {
-      const category = (req.body?.category || 'GENERAL').toUpperCase();
+      const category = String(req.body?.category || 'GENERAL').trim().toUpperCase();
+      const role = req.user?.role;
+
+      // Prevent non-admin users from tagging PHI uploads with public branding categories
+      if (PUBLIC_ASSET_CATEGORIES.has(category)) {
+        const canUploadLogo =
+          role === Role.ADMIN ||
+          role === Role.SUPER_ADMIN ||
+          (category === 'INSURANCE_LOGO' && role === Role.INSURANCE_PROVIDER);
+        if (!canUploadLogo) {
+          cleanupOrphanFile();
+          res.status(403).json({
+            success: false,
+            message: 'Forbidden: Insufficient permissions to upload public platform asset category.',
+          });
+          return;
+        }
+      }
+
       const relativeUrl = `/uploads/${req.file.filename}`;
+      const downloadUrl = `/api/uploads/${req.file.filename}`;
       const uploaderId = req.user?.id || null;
 
       const record = await prisma.uploadedFile.create({
@@ -110,6 +140,7 @@ export const uploadFileHandler = async (req: Request, res: Response, next: NextF
         data: {
           id: record.id,
           url: record.url,
+          downloadUrl,
           fileName: record.fileName,
           originalName: record.originalName,
           mimeType: record.mimeType,
@@ -118,6 +149,7 @@ export const uploadFileHandler = async (req: Request, res: Response, next: NextF
         },
       });
     } catch (dbError) {
+      cleanupOrphanFile();
       next(dbError);
     }
   });
