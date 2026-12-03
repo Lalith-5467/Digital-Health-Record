@@ -67,6 +67,7 @@ export interface NurseUpdateInput {
 
 export interface PharmacistUpdateInput {
   fullName?: string;
+  qualification?: string | null;
   pharmacyName?: string | null;
   licenseNumber?: string | null;
   pciRegistrationNo?: string | null;
@@ -74,7 +75,7 @@ export interface PharmacistUpdateInput {
   phoneNumber?: string | null;
   pharmacyDetails?: {
     name?: string;
-    licenseNumber?: string;
+    licenseNumber?: string | null;
     gstin?: string | null;
     pciNumber?: string | null;
     operatingHours?: string | null;
@@ -570,96 +571,199 @@ export class ProfileService {
   static async getPharmacistProfile(userId: string) {
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      include: { pharmacist: { include: { pharmacy: true } } },
-    });
-    if (!user) {
-      const err: AppError = new Error('User not found');
-      err.statusCode = 404;
-      throw err;
-    }
-    if (user.pharmacist) return user.pharmacist;
-    if (user.role !== Role.PHARMACIST) {
-      const err: AppError = new Error('Pharmacist profile not found for this user');
-      err.statusCode = 404;
-      throw err;
-    }
-    return prisma.pharmacist.create({
-      data: { userId, fullName: user.fullName || user.email.split('@')[0] },
-      include: { pharmacy: true },
-    });
-  }
-
-  static async updatePharmacistProfile(
-    userId: string,
-    data: PharmacistUpdateInput,
-    actorId: string,
-    ipAddress?: string
-  ) {
-    const updated = await prisma.$transaction(async (tx) => {
-      if (data.fullName !== undefined || data.phoneNumber !== undefined) {
-        await tx.user.update({
-          where: { id: userId },
-          data: {
-            ...(data.fullName !== undefined ? { fullName: data.fullName } : {}),
-            ...(data.phoneNumber !== undefined ? { phoneNumber: data.phoneNumber } : {}),
+      include: {
+        pharmacist: {
+          include: {
+            pharmacy: true,
+            hospitalRef: { select: { id: true, name: true } },
           },
-        });
+        },
+      },
+    });
+      if (!user) {
+        const err: AppError = new Error('User not found');
+        err.statusCode = 404;
+        throw err;
       }
 
-      // Security: Never allow a pharmacist to self-reassign pharmacyId to another pharmacy tenant
-      const pharm = await tx.pharmacist.upsert({
-        where: { userId },
-        create: {
-          userId,
-          fullName: data.fullName || 'Pharmacist',
-          pharmacyName: data.pharmacyName || null,
-          licenseNumber: data.licenseNumber || null,
-          pciRegistrationNo: data.pciRegistrationNo || null,
-          pharmacyId: null,
-        },
-        update: {
-          ...(data.fullName !== undefined ? { fullName: data.fullName } : {}),
-          ...(data.pharmacyName !== undefined ? { pharmacyName: data.pharmacyName } : {}),
-          ...(data.licenseNumber !== undefined ? { licenseNumber: data.licenseNumber } : {}),
-          ...(data.pciRegistrationNo !== undefined ? { pciRegistrationNo: data.pciRegistrationNo } : {}),
-        },
-        include: { pharmacy: true },
-      });
+      const pharmacist = user.pharmacist
+        ? user.pharmacist
+        : user.role === Role.PHARMACIST
+        ? await prisma.pharmacist.create({
+            data: { userId, fullName: user.fullName || user.email.split('@')[0] },
+            include: {
+              pharmacy: true,
+              hospitalRef: { select: { id: true, name: true } },
+            },
+          })
+        : null;
 
-      if (data.pharmacyDetails && pharm.pharmacyId) {
-        const pd = data.pharmacyDetails;
-        await tx.pharmacy.update({
-          where: { id: pharm.pharmacyId },
-          data: {
-            ...(pd.name !== undefined ? { name: pd.name } : {}),
-            ...(pd.licenseNumber !== undefined ? { licenseNumber: pd.licenseNumber } : {}),
-            ...(pd.gstin !== undefined ? { gstin: pd.gstin } : {}),
-            ...(pd.pciNumber !== undefined ? { pciNumber: pd.pciNumber } : {}),
-            ...(pd.operatingHours !== undefined ? { operatingHours: pd.operatingHours } : {}),
-            ...(pd.address !== undefined ? { address: pd.address } : {}),
-            ...(pd.city !== undefined ? { city: pd.city } : {}),
-            ...(pd.state !== undefined ? { state: pd.state } : {}),
-            ...(pd.pincode !== undefined ? { pincode: pd.pincode } : {}),
-            ...(pd.phone !== undefined ? { phone: pd.phone } : {}),
-            ...(pd.email !== undefined ? { email: pd.email } : {}),
-            ...(pd.deliveryAvailable !== undefined ? { deliveryAvailable: pd.deliveryAvailable } : {}),
-            ...(pd.pickupAvailable !== undefined ? { pickupAvailable: pd.pickupAvailable } : {}),
-            ...(pd.deliveryFee !== undefined ? { deliveryFee: pd.deliveryFee } : {}),
-          },
+      if (!pharmacist) {
+        const err: AppError = new Error('Pharmacist profile not found for this user');
+        err.statusCode = 404;
+        throw err;
+      }
+
+      return {
+        ...pharmacist,
+        email: user.email,
+        phoneNumber: user.phoneNumber || pharmacist.pharmacy?.phone || null,
+        userFullName: user.fullName || pharmacist.fullName,
+        qualification: user.designation || null,
+        abhaId: user.abhaId || null,
+      };
+    }
+
+    static async updatePharmacistProfile(
+      userId: string,
+      data: PharmacistUpdateInput,
+      actorId: string,
+      ipAddress?: string
+    ) {
+      const cleanFullName = data.fullName !== undefined ? data.fullName.trim() : undefined;
+      const cleanQualification =
+        data.qualification !== undefined ? (data.qualification ? data.qualification.trim() : null) : undefined;
+      const cleanPhoneNumber =
+        data.phoneNumber !== undefined ? (data.phoneNumber ? data.phoneNumber.trim() : null) : undefined;
+      const cleanPharmacistLicense =
+        data.licenseNumber !== undefined ? (data.licenseNumber ? data.licenseNumber.trim() : null) : undefined;
+      const cleanPciRegistrationNo =
+        data.pciRegistrationNo !== undefined ? (data.pciRegistrationNo ? data.pciRegistrationNo.trim() : null) : undefined;
+      const cleanPharmacyName =
+        data.pharmacyName !== undefined ? (data.pharmacyName ? data.pharmacyName.trim() : null) : undefined;
+
+      const assertLicenseAvailable = async (
+        findConflict: () => Promise<{ id: string } | null>,
+        conflictMessage: string
+      ): Promise<void> => {
+        if (await findConflict()) {
+          const err: AppError = new Error(conflictMessage);
+          err.statusCode = 409;
+          throw err;
+        }
+      };
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const existingPharm = await tx.pharmacist.findUnique({
+          where: { userId },
+          include: { pharmacy: true },
         });
-        if (pd.name) {
-          await tx.pharmacist.update({
-            where: { id: pharm.id },
-            data: { pharmacyName: pd.name },
+
+        const shouldUpdatePharmacistLicense =
+          cleanPharmacistLicense !== undefined &&
+          cleanPharmacistLicense !== (existingPharm?.licenseNumber ?? null);
+
+        if (shouldUpdatePharmacistLicense && cleanPharmacistLicense) {
+          await assertLicenseAvailable(
+            () =>
+              tx.pharmacist.findFirst({
+                where: { licenseNumber: cleanPharmacistLicense, NOT: { userId } },
+                select: { id: true },
+              }),
+            'This Pharmacist Personal License ID is already registered to another pharmacist account.'
+          );
+        }
+
+        if (cleanFullName !== undefined || cleanPhoneNumber !== undefined || cleanQualification !== undefined) {
+          await tx.user.update({
+            where: { id: userId },
+            data: {
+              ...(cleanFullName ? { fullName: cleanFullName } : {}),
+              ...(cleanPhoneNumber !== undefined ? { phoneNumber: cleanPhoneNumber } : {}),
+              ...(cleanQualification !== undefined ? { designation: cleanQualification } : {}),
+            },
           });
         }
-      }
 
-      return tx.pharmacist.findUnique({
-        where: { userId },
-        include: { pharmacy: true },
+        // Security: Never allow a pharmacist to self-reassign pharmacyId to another pharmacy tenant
+        const pharm = await tx.pharmacist.upsert({
+          where: { userId },
+          create: {
+            userId,
+            fullName: cleanFullName || 'Pharmacist',
+            pharmacyName: cleanPharmacyName || data.pharmacyDetails?.name?.trim() || null,
+            licenseNumber: cleanPharmacistLicense ?? null,
+            pciRegistrationNo: cleanPciRegistrationNo ?? null,
+            pharmacyId: null,
+          },
+          update: {
+            ...(cleanFullName ? { fullName: cleanFullName } : {}),
+            ...(cleanPharmacyName !== undefined ? { pharmacyName: cleanPharmacyName } : {}),
+            ...(shouldUpdatePharmacistLicense ? { licenseNumber: cleanPharmacistLicense } : {}),
+            ...(cleanPciRegistrationNo !== undefined ? { pciRegistrationNo: cleanPciRegistrationNo } : {}),
+          },
+          include: { pharmacy: true },
+        });
+
+        if (data.pharmacyDetails) {
+          const pd = data.pharmacyDetails;
+          const cleanStoreName = pd.name !== undefined ? pd.name.trim() : undefined;
+          const cleanStoreLicense =
+            pd.licenseNumber !== undefined ? (pd.licenseNumber ? pd.licenseNumber.trim() : null) : undefined;
+
+          if (pharm.pharmacyId) {
+            const shouldUpdateStoreLicense =
+              cleanStoreLicense !== undefined &&
+              cleanStoreLicense !== (pharm.pharmacy?.licenseNumber ?? existingPharm?.pharmacy?.licenseNumber ?? null);
+
+            if (shouldUpdateStoreLicense && cleanStoreLicense) {
+              await assertLicenseAvailable(
+                () =>
+                  tx.pharmacy.findFirst({
+                    where: { licenseNumber: cleanStoreLicense, NOT: { id: pharm.pharmacyId! } },
+                    select: { id: true },
+                  }),
+                'This Drug License (DL Form 20/21) number is already registered to another pharmacy.'
+              );
+            }
+
+            await tx.pharmacy.update({
+              where: { id: pharm.pharmacyId },
+              data: {
+                ...(cleanStoreName ? { name: cleanStoreName } : {}),
+                ...(shouldUpdateStoreLicense ? { licenseNumber: cleanStoreLicense } : {}),
+                ...(pd.gstin !== undefined ? { gstin: pd.gstin ? pd.gstin.trim() : null } : {}),
+                ...(pd.pciNumber !== undefined ? { pciNumber: pd.pciNumber ? pd.pciNumber.trim() : null } : {}),
+                ...(pd.operatingHours !== undefined ? { operatingHours: pd.operatingHours ? pd.operatingHours.trim() : null } : {}),
+                ...(pd.address !== undefined ? { address: pd.address ? pd.address.trim() : null } : {}),
+                ...(pd.city !== undefined ? { city: pd.city ? pd.city.trim() : null } : {}),
+                ...(pd.state !== undefined ? { state: pd.state ? pd.state.trim() : null } : {}),
+                ...(pd.pincode !== undefined ? { pincode: pd.pincode ? pd.pincode.trim() : null } : {}),
+                ...(pd.phone !== undefined ? { phone: pd.phone ? pd.phone.trim() : null } : {}),
+                ...(pd.email !== undefined ? { email: pd.email ? pd.email.trim() : null } : {}),
+                ...(pd.deliveryAvailable !== undefined ? { deliveryAvailable: pd.deliveryAvailable } : {}),
+                ...(pd.pickupAvailable !== undefined ? { pickupAvailable: pd.pickupAvailable } : {}),
+                ...(pd.deliveryFee !== undefined ? { deliveryFee: pd.deliveryFee } : {}),
+              },
+            });
+          }
+          if (cleanStoreName) {
+            await tx.pharmacist.update({
+              where: { id: pharm.id },
+              data: { pharmacyName: cleanStoreName },
+            });
+          }
+        }
+
+        const refreshed = await tx.pharmacist.findUnique({
+          where: { userId },
+          include: {
+            pharmacy: true,
+            hospitalRef: { select: { id: true, name: true } },
+            user: { select: { id: true, email: true, phoneNumber: true, fullName: true, designation: true, abhaId: true } },
+          },
+        });
+        if (!refreshed) return null;
+
+        return {
+          ...refreshed,
+          email: refreshed.user?.email || null,
+          phoneNumber: refreshed.user?.phoneNumber || refreshed.pharmacy?.phone || null,
+          userFullName: refreshed.user?.fullName || refreshed.fullName,
+          qualification: refreshed.user?.designation || null,
+          abhaId: refreshed.user?.abhaId || null,
+        };
       });
-    });
 
     await AuditService.log({
       userId: actorId,

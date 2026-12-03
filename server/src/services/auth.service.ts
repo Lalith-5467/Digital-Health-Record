@@ -388,7 +388,10 @@ export class AuthService {
 
     // Send OTP via SMTP email with resilient dual-port fallback (587 -> 465 SSL)
     try {
-      await EmailService.sendVerificationOtpEmail(normalizedEmail, code, name, role);
+      await EmailService.sendVerificationOtpEmail(normalizedEmail, code, name, role, {
+        expiryMinutes: 5,
+        purpose: 'register',
+      });
     } catch (emailErr: any) {
       const deliveryErrorMsg = emailErr?.message || 'SMTP delivery failed';
       console.error(`[Email Verification OTP] SMTP dispatch failed for ${normalizedEmail}:`, deliveryErrorMsg);
@@ -801,6 +804,10 @@ export class AuthService {
           }
 
           const pciLic = (data.pharmacyRegNo || data.licenseNumber || '').trim() || `PCI-${Date.now()}`;
+          const pharmQual = (data.qualifications || data.qualification || '').trim() || null;
+          if (pharmQual) {
+            await tx.user.update({ where: { id: user.id }, data: { designation: pharmQual } });
+          }
           profileData = await tx.pharmacist.create({
             data: {
               userId: user.id,
@@ -1584,7 +1591,17 @@ export class AuthService {
     }
 
     const normalizedEmail = email.toLowerCase().trim();
-    const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+    const user = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      include: {
+        patient: { select: { fullName: true } },
+        doctor: { select: { fullName: true } },
+        nurse: { select: { fullName: true } },
+        pharmacist: { select: { fullName: true } },
+        caregiver: { select: { fullName: true } },
+        insuranceProvider: { select: { providerName: true } },
+      },
+    });
 
     // Always return generic success message to prevent user enumeration
     if (!user) {
@@ -1614,17 +1631,36 @@ export class AuthService {
     const tokenHash = hashSha256(rawToken);
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-    await prisma.$transaction([
-      prisma.passwordResetToken.deleteMany({ where: { userId: user.id, usedAt: null } }),
-      prisma.passwordResetToken.create({
+    const createdReset = await prisma.$transaction(async (tx) => {
+      await tx.passwordResetToken.deleteMany({ where: { userId: user.id, usedAt: null } });
+      return tx.passwordResetToken.create({
         data: { userId: user.id, tokenHash, expiresAt },
-      }),
-    ]);
+      });
+    });
+
+    const recipientName =
+      user.fullName ||
+      user.patient?.fullName ||
+      user.doctor?.fullName ||
+      user.nurse?.fullName ||
+      user.pharmacist?.fullName ||
+      user.caregiver?.fullName ||
+      user.insuranceProvider?.providerName ||
+      undefined;
 
     try {
-      await EmailService.sendVerificationOtpEmail(normalizedEmail, rawToken, user.fullName || undefined, user.role.toLowerCase());
+      await EmailService.sendVerificationOtpEmail(normalizedEmail, rawToken, recipientName, user.role.toLowerCase(), {
+        expiryMinutes: 15,
+        purpose: 'reset',
+      });
     } catch (emailErr: any) {
-      console.warn('[Password Reset] SMTP delivery skipped/failed:', emailErr?.message);
+      await prisma.passwordResetToken.delete({ where: { id: createdReset.id } }).catch(() => {});
+      console.error(`[Password Reset] SMTP delivery failed for ${normalizedEmail}:`, emailErr?.message || emailErr);
+      const err: AppError = new Error(
+        `Unable to send the password reset email to ${normalizedEmail}. Please verify SMTP settings or try again in a moment.`
+      );
+      err.statusCode = 502;
+      throw err;
     }
 
     await AuditService.log({

@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '../config/prisma';
 import { AppError } from '../middleware/errorHandler';
 import { AuditService } from './audit.service';
+import { formatOrderCode, formatPatientCode } from '../utils/idFormatters';
 
 export interface UserQueryOptions {
   page?: number;
@@ -155,6 +156,7 @@ export class AdminService {
       const enhancedPatient = u.patient
         ? {
             ...u.patient,
+            patientNumber: formatPatientCode(u.patient.id, (u.patient as any).createdAt || u.createdAt),
             hospital: hosp || (u.patient as any)?.hospitalRef?.name || (u.patient as any)?.preferredHospital || null,
             preferredHospital: (u.patient as any)?.preferredHospital || hosp || (u.patient as any)?.hospitalRef?.name || null,
           }
@@ -1605,12 +1607,22 @@ export class AdminService {
 
     if (options.search && options.search.trim()) {
       const q = options.search.trim();
-      where.OR = [
+      const orClauses: Prisma.AuditLogWhereInput[] = [
         { action: { contains: q } },
         { entityType: { contains: q } },
+        { entityId: { contains: q } },
         { details: { contains: q } },
         { ipAddress: { contains: q } },
       ];
+      const formattedIdMatch = q.match(/^(?:ORD|PAT|RX)-(?:\d{4}-)?([A-Z0-9]{4,})$/i);
+      if (formattedIdMatch?.[1]) {
+        const suffix = formattedIdMatch[1].toLowerCase();
+        orClauses.push(
+          { entityId: { endsWith: suffix } },
+          { details: { contains: suffix } }
+        );
+      }
+      where.OR = orClauses;
     }
 
     const [total, logs] = await Promise.all([
@@ -1626,7 +1638,7 @@ export class AdminService {
               id: true,
               email: true,
               role: true,
-              patient: { select: { fullName: true } },
+              patient: { select: { id: true, fullName: true, createdAt: true } },
               doctor: { select: { fullName: true } },
               nurse: { select: { fullName: true } },
               pharmacist: { select: { fullName: true } },
@@ -1638,23 +1650,87 @@ export class AdminService {
       }),
     ]);
 
-    const sanitizedLogs = logs.map((log) => {
-      let safeDetails = log.details;
-      if (safeDetails) {
-        try {
-          const parsed = JSON.parse(safeDetails);
-          if (typeof parsed === 'object' && parsed !== null) {
-            delete parsed.password;
-            delete parsed.passwordHash;
-            delete parsed.token;
-            delete parsed.pin;
-            delete parsed.otp;
-            safeDetails = JSON.stringify(parsed);
-          }
-        } catch {
-          // ignore non-json
+    const parsedDetailsList = logs.map((log) => {
+      if (!log.details) return { raw: null as string | null, obj: null as Record<string, any> | null };
+      try {
+        const parsed = JSON.parse(log.details);
+        if (typeof parsed === 'object' && parsed !== null) {
+          delete parsed.password;
+          delete parsed.passwordHash;
+          delete parsed.token;
+          delete parsed.pin;
+          delete parsed.otp;
+          return { raw: JSON.stringify(parsed), obj: parsed as Record<string, any> };
         }
+      } catch {
+        // ignore non-json
       }
+      return { raw: log.details, obj: null as Record<string, any> | null };
+    });
+
+    const referencedOrderIds = new Set<string>();
+    const referencedPatientIds = new Set<string>();
+    logs.forEach((log, idx) => {
+      const obj = parsedDetailsList[idx].obj;
+      if (obj?.orderId && typeof obj.orderId === 'string') referencedOrderIds.add(obj.orderId);
+      if (log.entityType === 'pharmacy_orders' && log.entityId) referencedOrderIds.add(log.entityId);
+      if (obj?.patientId && typeof obj.patientId === 'string') referencedPatientIds.add(obj.patientId);
+      if (log.entityType === 'patients' && log.entityId) referencedPatientIds.add(log.entityId);
+    });
+
+    const [orderRows, patientRows] = await Promise.all([
+      referencedOrderIds.size > 0
+        ? prisma.pharmacyOrder.findMany({
+            where: { id: { in: Array.from(referencedOrderIds) } },
+            select: {
+              id: true,
+              orderedAt: true,
+              patientId: true,
+              patient: { select: { id: true, fullName: true, createdAt: true } },
+            },
+          })
+        : Promise.resolve([]),
+      referencedPatientIds.size > 0
+        ? prisma.patient.findMany({
+            where: { id: { in: Array.from(referencedPatientIds) } },
+            select: { id: true, fullName: true, createdAt: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const orderMap = new Map(orderRows.map((o) => [o.id, o]));
+    const patientMap = new Map(patientRows.map((p) => [p.id, p]));
+
+    const sanitizedLogs = logs.map((log, idx) => {
+      const { raw: safeDetails, obj: parsedDetails } = parsedDetailsList[idx];
+
+      const rawOrderId =
+        (parsedDetails?.orderId && typeof parsedDetails.orderId === 'string' ? parsedDetails.orderId : null) ||
+        (log.entityType === 'pharmacy_orders' ? log.entityId : null);
+      const matchedOrder = rawOrderId ? orderMap.get(rawOrderId) : undefined;
+
+      const rawPatientId =
+        (parsedDetails?.patientId && typeof parsedDetails.patientId === 'string' ? parsedDetails.patientId : null) ||
+        matchedOrder?.patientId ||
+        (log.entityType === 'patients' ? log.entityId : null) ||
+        log.user?.patient?.id ||
+        null;
+      const matchedPatient =
+        matchedOrder?.patient ||
+        (rawPatientId ? patientMap.get(rawPatientId) : undefined) ||
+        log.user?.patient ||
+        null;
+
+      const orderNumber =
+        (typeof parsedDetails?.orderNumber === 'string' && parsedDetails.orderNumber) ||
+        (rawOrderId ? formatOrderCode(rawOrderId, matchedOrder?.orderedAt || log.createdAt) : null);
+      const patientNumber =
+        (typeof parsedDetails?.patientNumber === 'string' && parsedDetails.patientNumber) ||
+        (rawPatientId ? formatPatientCode(rawPatientId, matchedPatient?.createdAt) : null);
+      const patientName =
+        (typeof parsedDetails?.patientName === 'string' && parsedDetails.patientName) ||
+        matchedPatient?.fullName ||
+        null;
 
       const userName =
         log.user?.patient?.fullName ||
@@ -1674,6 +1750,11 @@ export class AdminService {
         action: log.action,
         entityType: log.entityType,
         entityId: log.entityId,
+        orderId: rawOrderId,
+        orderNumber,
+        patientId: rawPatientId,
+        patientNumber,
+        patientName,
         ipAddress: log.ipAddress || '127.0.0.1',
         details: safeDetails,
         createdAt: log.createdAt,

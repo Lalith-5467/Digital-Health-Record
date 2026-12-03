@@ -5,30 +5,25 @@ import { config } from '../config/env';
 
 const primaryPort = Number(config.smtp.port || process.env.SMTP_PORT || 587);
 const primarySecure = primaryPort === 465;
+const fallbackPort = primaryPort === 465 ? 587 : 465;
+const fallbackSecure = fallbackPort === 465;
 
 const createTransporterInstance = (port: number, secure: boolean): Transporter => {
   return nodemailer.createTransport({
-    pool: true,
-    maxConnections: 3,
-    maxMessages: 50,
+    pool: false,
     host: config.smtp.host || process.env.SMTP_HOST || 'smtp.gmail.com',
-    port: port,
-    secure: secure,
+    port,
+    secure,
     requireTLS: !secure,
-    connectionTimeout: 7000,
-    greetingTimeout: 7000,
-    socketTimeout: 9000,
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 20000,
     auth: {
       user: config.smtp.user || process.env.SMTP_USER,
       pass: config.smtp.pass || process.env.SMTP_PASS,
     },
   });
 };
-
-// Primary transporter (e.g. 587 with STARTTLS or custom)
-const primaryTransporter: Transporter = createTransporterInstance(primaryPort, primarySecure);
-// Fallback transporter (port 465 with direct SSL/TLS for hosts that block port 587)
-const fallbackTransporter: Transporter = createTransporterInstance(465, true);
 
 export interface RoleTheme {
   primaryGradient: string;
@@ -140,48 +135,69 @@ const ROLE_THEMES: Record<string, RoleTheme> = {
 
 export class EmailService {
   /**
-   * Get the primary Nodemailer SMTP transporter
-   */
-  static getTransporter(): Transporter {
-    return primaryTransporter;
-  }
-
-  /**
    * Diagnostic SMTP connection check across primary and fallback ports
    */
   static async verifyConnection(): Promise<boolean> {
+    if (!config.smtp.user || !config.smtp.pass) {
+      console.error('✗ [EmailService] Missing SMTP_USER or SMTP_PASS credentials.');
+      return false;
+    }
+
+    const tPrimary = createTransporterInstance(primaryPort, primarySecure);
     try {
-      await primaryTransporter.verify();
+      await tPrimary.verify();
       console.log(`✓ [EmailService] Primary SMTP transporter (port ${primaryPort}) verified successfully.`);
       return true;
     } catch (primaryErr: any) {
-      console.warn(`! [EmailService] Primary SMTP (port ${primaryPort}) failed: ${primaryErr.message}. Testing fallback port 465 SSL...`);
+      console.warn(
+        `! [EmailService] Primary SMTP (port ${primaryPort}) failed: ${primaryErr.message}. Testing fallback port ${fallbackPort}...`
+      );
+      const tFallback = createTransporterInstance(fallbackPort, fallbackSecure);
       try {
-        await fallbackTransporter.verify();
-        console.log('✓ [EmailService] Fallback SMTP transporter (port 465 SSL) verified successfully.');
+        await tFallback.verify();
+        console.log(`✓ [EmailService] Fallback SMTP transporter (port ${fallbackPort}) verified successfully.`);
         return true;
       } catch (fallbackErr: any) {
         console.error('✗ [EmailService] Both SMTP transporters failed verification:', fallbackErr.message || fallbackErr);
         return false;
+      } finally {
+        tFallback.close();
       }
+    } finally {
+      tPrimary.close();
     }
   }
 
   /**
-   * Send 6-digit Email Verification OTP with role-customized theme
+   * Send 6-digit Email Verification / Password Reset OTP with role-customized theme
    */
-  static async sendVerificationOtpEmail(toEmail: string, otpCode: string, recipientName?: string, role?: string): Promise<void> {
-    const transporter = this.getTransporter();
-    
+  static async sendVerificationOtpEmail(
+    toEmail: string,
+    otpCode: string,
+    recipientName?: string,
+    role?: string,
+    options?: { expiryMinutes?: number; purpose?: 'register' | 'reset' }
+  ): Promise<void> {
+    if (!config.smtp.user || !config.smtp.pass) {
+      throw new Error('SMTP credentials (SMTP_USER / SMTP_PASS) are not configured on the server.');
+    }
+
+    const expiryMinutes = options?.expiryMinutes ?? 5;
+    const isPasswordReset = options?.purpose === 'reset';
+
     // Log ONLY the recipient email safely during development
-    console.log(`[OTP] Sending verification email to: ${toEmail} (Role: ${role || 'default'})`);
+    console.log(
+      `[OTP] Sending ${isPasswordReset ? 'password reset' : 'verification'} email to: ${toEmail} (Role: ${role || 'default'}, TTL: ${expiryMinutes}m)`
+    );
 
     // Authenticated Gmail sender identity
     const senderName = config.smtp.from || 'MediCare';
     const fromAddress = `"${senderName}" <${config.smtp.user}>`;
     const replyToAddress = config.smtp.user;
 
-    const subject = `Your MediCare Verification Code: ${otpCode}`;
+    const subject = isPasswordReset
+      ? `Your MediCare Password Reset Code: ${otpCode}`
+      : `Your MediCare Verification Code: ${otpCode}`;
 
     // Resolve theme based on role (fallback to patient theme)
     const normalizedRole = (role || '').toLowerCase().trim();
@@ -266,11 +282,13 @@ export class EmailService {
     const textContent = [
       greeting,
       '',
-      `Your MediCare email verification code for ${theme.roleTitle} is:`,
+      isPasswordReset
+        ? `Your MediCare password reset verification code for ${theme.roleTitle} is:`
+        : `Your MediCare email verification code for ${theme.roleTitle} is:`,
       '',
       otpCode,
       '',
-      'This code expires in 5 minutes.',
+      `This code expires in ${expiryMinutes} minutes.`,
       '',
       'Tip: If you do not see this email in your primary inbox, please check your Spam or Junk folder.',
       '',
@@ -328,7 +346,9 @@ export class EmailService {
                 ${greeting}
               </h2>
               <p style="margin: 0 0 24px 0; font-size: 14px; line-height: 22px; color: #475569;">
-                Please use the one-time verification code below to authenticate your MediCare account.
+                ${isPasswordReset
+                  ? 'Please use the one-time security code below to reset your MediCare account password.'
+                  : 'Please use the one-time verification code below to authenticate your MediCare account.'}
               </p>
 
               <!-- OTP CODE CONTAINER WITH GLOW & ROLE ACCENTS -->
@@ -348,7 +368,7 @@ export class EmailService {
                     ⏱️
                   </td>
                   <td style="font-size: 13px; line-height: 18px; color: #64748b;">
-                    This code is strictly confidential and expires in <strong style="color: #0f172a;">5 minutes</strong>.
+                    This code is strictly confidential and expires in <strong style="color: #0f172a;">${expiryMinutes} minutes</strong>.
                   </td>
                 </tr>
               </table>
@@ -430,27 +450,29 @@ export class EmailService {
       subject: subject,
       text: textContent,
       html: htmlContent,
-      headers: {
-        'X-Priority': '1',
-        'Priority': 'urgent',
-        'Importance': 'high',
-        'X-MSMail-Priority': 'High',
-      },
       attachments: attachments.length > 0 ? attachments : undefined,
     };
 
+    const tPrimary = createTransporterInstance(primaryPort, primarySecure);
     try {
-      const info = await primaryTransporter.sendMail(mailOptions);
-      console.log(`[EmailService] OTP email sent successfully to ${toEmail} via port ${primaryPort}. MessageId: ${info.messageId}`);
+      const info = await tPrimary.sendMail(mailOptions);
+      console.log(`[EmailService] Email sent successfully to ${toEmail} via port ${primaryPort}. MessageId: ${info.messageId}`);
     } catch (primaryError: any) {
-      console.warn(`[EmailService] Primary SMTP (port ${primaryPort}) failed for ${toEmail}: ${primaryError?.message || primaryError}. Retrying via fallback port 465 SSL...`);
+      console.warn(
+        `[EmailService] Primary SMTP (port ${primaryPort}) failed for ${toEmail}: ${primaryError?.message || primaryError}. Retrying via fallback port ${fallbackPort}...`
+      );
+      const tFallback = createTransporterInstance(fallbackPort, fallbackSecure);
       try {
-        const info = await fallbackTransporter.sendMail(mailOptions);
-        console.log(`[EmailService] OTP email sent successfully to ${toEmail} via fallback port 465 SSL. MessageId: ${info.messageId}`);
+        const info = await tFallback.sendMail(mailOptions);
+        console.log(`[EmailService] Email sent successfully to ${toEmail} via fallback port ${fallbackPort}. MessageId: ${info.messageId}`);
       } catch (fallbackError: any) {
         console.error(`[EmailService] All SMTP delivery attempts failed for ${toEmail}:`, fallbackError?.message || fallbackError);
         throw new Error(`Failed to send verification email: ${fallbackError?.message || 'SMTP delivery failed'}`);
+      } finally {
+        tFallback.close();
       }
+    } finally {
+      tPrimary.close();
     }
   }
 }

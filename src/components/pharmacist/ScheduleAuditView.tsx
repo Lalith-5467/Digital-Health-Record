@@ -5,38 +5,104 @@ import {
   CheckCircle2, 
   Download, 
   Lock,
-  UserCheck
+  UserCheck,
+  Plus,
+  X
 } from 'lucide-react';
+import { showGlobalToast } from '../common/GlobalToastManager';
 
 export const ScheduleAuditView: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [logs, setLogs] = useState<any[]>([]);
+  const [patients, setPatients] = useState<any[]>([]);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [patientId, setPatientId] = useState('');
+  const [medicineName, setMedicineName] = useState('');
+  const [scheduleClass, setScheduleClass] = useState<'Schedule H1' | 'Schedule H' | 'Schedule X'>('Schedule H1');
+  const [batchNumber, setBatchNumber] = useState('');
+  const [quantityDispensed, setQuantityDispensed] = useState(10);
+  const [notes, setNotes] = useState('');
+
+  const loadLogs = React.useCallback(async () => {
+    try {
+      const { pharmacyOpsApi } = await import('../../services/dhrApis');
+      const res = await pharmacyOpsApi.getScheduleAudit();
+      if (res?.data && Array.isArray(res.data)) {
+        setLogs(
+          res.data.map((l: any) => ({
+            logId: l.logCode || l.id,
+            date: new Date(l.dispensedAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+            drugName: l.medicineName,
+            scheduleCategory: l.scheduleClass || 'Schedule H1',
+            quantityDispensed: `${l.quantityDispensed} Units`,
+            patientName: l.patient?.fullName || l.patientId || 'Patient',
+            prescribingDoctor: l.doctor?.fullName || 'Verified Physician',
+            batchNo: l.batchNumber || '—',
+            status: l.verificationState || 'Verified',
+            regulatoryCompliance: 'CDSCO Logged',
+          }))
+        );
+      } else {
+        setLogs([]);
+      }
+    } catch {
+      setLogs([]);
+    }
+  }, []);
 
   React.useEffect(() => {
-    import('../../services/dhrApis').then(({ pharmacyOpsApi }) => {
-      pharmacyOpsApi
-        .getScheduleAudit()
-        .then((res) => {
-          if (res?.data && Array.isArray(res.data)) {
-            setLogs(
-              res.data.map((l: any) => ({
-                logId: l.logCode || l.id,
-                date: new Date(l.dispensedAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
-                drugName: l.medicineName,
-                scheduleCategory: l.scheduleClass || 'Schedule H1',
-                quantityDispensed: `${l.quantityDispensed} Units`,
-                patientName: l.patient?.fullName || l.patientId || 'Patient',
-                prescribingDoctor: l.doctor?.fullName || 'Verified Physician',
-                batchNo: l.batchNumber || '—',
-                status: l.verificationState || 'Verified',
-                regulatoryCompliance: 'CDSCO Logged',
-              }))
-            );
+    loadLogs();
+    import('../../services/pharmacyOrderApi')
+      .then(({ fetchPharmacistOrders }) => fetchPharmacistOrders())
+      .then((orders) => {
+        if (Array.isArray(orders)) {
+          const map = new Map<string, { id: string; fullName: string }>();
+          for (const o of orders) {
+            if (o.patientId && !map.has(o.patientId)) {
+              map.set(o.patientId, {
+                id: o.patientId,
+                fullName: o.patient?.fullName || o.patientId,
+              });
+            }
           }
-        })
-        .catch(() => setLogs([]));
-    });
-  }, []);
+          setPatients(Array.from(map.values()));
+        }
+      })
+      .catch(() => setPatients([]));
+  }, [loadLogs]);
+
+  const handleCreateScheduleLog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!patientId || !medicineName.trim()) {
+      showGlobalToast('Please select a patient and enter the medicine name.', 'error', 'Missing Fields');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const { pharmacyOpsApi } = await import('../../services/dhrApis');
+      await pharmacyOpsApi.createScheduleAuditLog({
+        patientId,
+        medicineName: medicineName.trim(),
+        scheduleClass,
+        batchNumber: batchNumber.trim() || undefined,
+        quantityDispensed: Number(quantityDispensed || 1),
+        notes: notes.trim() || undefined,
+      });
+      showGlobalToast('Schedule drug dispensing entry logged to MySQL.', 'success', 'Entry Recorded');
+      setIsModalOpen(false);
+      setPatientId('');
+      setMedicineName('');
+      setBatchNumber('');
+      setQuantityDispensed(10);
+      setNotes('');
+      await loadLogs();
+    } catch (err: any) {
+      showGlobalToast(err?.message || 'Failed to record schedule drug log.', 'error', 'Error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const SCHEDULE_DRUG_LOGS = logs.filter(
     (l) =>
@@ -171,7 +237,15 @@ export const ScheduleAuditView: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3 relative z-10 shrink-0">
+        <div className="flex flex-wrap items-center gap-3 relative z-10 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsModalOpen(true)}
+            className="px-5 py-3 rounded-2xl bg-gradient-to-r from-[#00a896] to-teal-600 hover:from-teal-600 hover:to-teal-700 text-white font-black text-xs shadow-md shadow-teal-500/20 flex items-center gap-2 cursor-pointer transition-all"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Record Schedule Entry</span>
+          </button>
           <button
             type="button"
             onClick={handleExportDrugInspectorReport}
@@ -262,6 +336,134 @@ export const ScheduleAuditView: React.FC = () => {
         </div>
       </div>
 
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/70 dark:bg-slate-800/50">
+              <div>
+                <h3 className="text-base font-black text-slate-900 dark:text-white">Record Schedule H / H1 / X Entry</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Log a controlled drug dispensation directly to the MySQL compliance register.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                className="p-2 rounded-xl hover:bg-slate-200/60 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateScheduleLog} className="p-6 space-y-4">
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                  Patient *
+                </label>
+                <select
+                  required
+                  value={patientId}
+                  onChange={(e) => setPatientId(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-[#00a896]"
+                >
+                  <option value="">Select patient from dispensary directory...</option>
+                  {patients.map((p: any) => (
+                    <option key={p.id} value={p.id}>
+                      {p.fullName || p.name || p.id}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                    Medicine Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={medicineName}
+                    onChange={(e) => setMedicineName(e.target.value)}
+                    placeholder="e.g., Azithromycin 500mg"
+                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-[#00a896]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                    Schedule Class *
+                  </label>
+                  <select
+                    value={scheduleClass}
+                    onChange={(e) => setScheduleClass(e.target.value as any)}
+                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-[#00a896]"
+                  >
+                    <option value="Schedule H1">Schedule H1</option>
+                    <option value="Schedule H">Schedule H</option>
+                    <option value="Schedule X">Schedule X</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                    Batch Number
+                  </label>
+                  <input
+                    type="text"
+                    value={batchNumber}
+                    onChange={(e) => setBatchNumber(e.target.value)}
+                    placeholder="e.g., B-2026-41"
+                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#00a896]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                    Quantity Dispensed *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={quantityDispensed}
+                    onChange={(e) => setQuantityDispensed(Number(e.target.value))}
+                    className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-[#00a896]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1.5">
+                  Compliance Notes
+                </label>
+                <input
+                  type="text"
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Optional verification or prescription reference"
+                  className="w-full h-10 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-[#00a896]"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  disabled={submitting}
+                  className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#00a896] to-teal-600 hover:from-teal-600 hover:to-teal-700 text-white text-xs font-black shadow-md shadow-teal-500/20 cursor-pointer disabled:opacity-60"
+                >
+                  {submitting ? 'Saving...' : 'Save Schedule Entry'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

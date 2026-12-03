@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { User, ShoppingBag, FileText, Clock, Loader2 } from 'lucide-react';
 import { fetchPharmacistOrders } from '../../services/pharmacyOrderApi';
+import { formatPatientDisplayId } from '../../utils/orderFormat';
 
 interface PharmacistPatientsTabProps {
   user?: {
@@ -37,10 +38,10 @@ export const PharmacistPatientsTab: React.FC<PharmacistPatientsTabProps> = ({ us
           if (!pName) return;
 
           const curr = patientMap.get(pName) || {
-            id: o.patient?.id ? `PAT-${o.patient.id.slice(-5).toUpperCase()}` : `PC-${String(idx + 1).padStart(4, '0')}`,
+            id: o.patient?.id || o.patientId ? formatPatientDisplayId(o) : `PC-${String(idx + 1).padStart(4, '0')}`,
             name: pName,
             orderCount: 0,
-            lastOrderDate: o.orderedAt ? new Date(o.orderedAt).toLocaleDateString() : 'Today',
+            lastOrderDate: o.orderedAt ? new Date(o.orderedAt).toLocaleDateString() : '—',
             lastRxId: o.prescriptionId || o.id,
             recentStatus: o.status,
           };

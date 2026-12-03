@@ -5,6 +5,7 @@ import {
   Calendar, FileText, ArrowUpRight, Loader2
 } from 'lucide-react';
 import { pharmacyApi, insuranceApi } from '../../../services/dhrApis';
+import { formatOrderDisplayId, formatPatientDisplayId } from '../../../utils/orderFormat';
 
 interface AdminOperationsViewProps {
   type: 'pharmacy' | 'insurance';
@@ -64,10 +65,12 @@ export const AdminOperationsView: React.FC<AdminOperationsViewProps> = ({ type }
 
   const filteredOrders = orders.filter(o => {
     const term = searchTerm.toLowerCase();
-    const orderNo = (o.orderNumber || o.orderId || o.id || '').toLowerCase();
+    const orderNo = formatOrderDisplayId(o).toLowerCase();
+    const rawOrderId = (o.id || '').toLowerCase();
+    const patNo = formatPatientDisplayId(o).toLowerCase();
     const patientName = (o.patient?.fullName || o.patientName || '').toLowerCase();
     const pharmaName = (o.pharmacy?.name || o.pharmacyName || '').toLowerCase();
-    return orderNo.includes(term) || patientName.includes(term) || pharmaName.includes(term);
+    return orderNo.includes(term) || rawOrderId.includes(term) || patNo.includes(term) || patientName.includes(term) || pharmaName.includes(term);
   });
 
   const filteredPolicies = policies.filter(p => {
@@ -145,14 +148,22 @@ export const AdminOperationsView: React.FC<AdminOperationsViewProps> = ({ type }
                     <tr key={o.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
                       <td className="py-4 px-5 align-middle">
                         <div className="flex items-center gap-3">
-                          <span className="font-mono font-bold text-xs sm:text-sm text-teal-800 dark:text-cyan-200 bg-teal-500/15 dark:bg-teal-500/20 px-2.5 py-1 rounded-lg border border-teal-500/30 shrink-0 whitespace-nowrap">
-                            {o.orderNumber || (o.id ? String(o.id).slice(-8).toUpperCase() : 'ORD-000')}
+                          <span
+                            title={o.id}
+                            className="font-mono font-bold text-xs sm:text-sm text-teal-800 dark:text-cyan-200 bg-teal-500/15 dark:bg-teal-500/20 px-2.5 py-1 rounded-lg border border-teal-500/30 shrink-0 whitespace-nowrap"
+                          >
+                            {formatOrderDisplayId(o)}
                           </span>
                           <div className="min-w-0">
                             <p className="font-bold text-slate-900 dark:text-white text-sm sm:text-base leading-snug truncate">
                               {o.patient?.fullName || 'OPD Patient'}
                             </p>
-                            <p className="text-xs sm:text-[13px] text-slate-500 dark:text-slate-400 font-medium mt-0.5 whitespace-nowrap">
+                            <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mt-0.5 whitespace-nowrap">
+                              {(o.patientId || o.patient?.id) ? (
+                                <span title={o.patientId || o.patient?.id} className="font-mono font-bold text-slate-600 dark:text-slate-300 mr-1.5">
+                                  {formatPatientDisplayId(o)} •
+                                </span>
+                              ) : null}
                               {o.deliveryType || 'Home Delivery'}
                             </p>
                           </div>

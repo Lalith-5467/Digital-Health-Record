@@ -41,12 +41,12 @@ export const ClinicalPrescriptionPrintReport: React.FC<ClinicalPrescriptionPrint
   const rawText = prescriptionData.rawOcrText || '';
   const ageMatch = rawText.match(/(\d{1,3})\s*(?:Years|Yrs|Y|years|yr)/i);
   const genderMatch = rawText.match(/\b(Female|Male|Transgender)\b/i);
-  const patientAge = ageMatch ? `${ageMatch[1]} Years` : '28 Years';
-  const patientGender = genderMatch ? genderMatch[1] : 'Female';
+  const patientAge = ageMatch ? `${ageMatch[1]} Years` : '—';
+  const patientGender = genderMatch ? genderMatch[1] : '—';
 
   // ABHA ID extraction
   const abhaMatch = rawText.match(/(\d{2}[-\s]\d{4}[-\s]\d{4}[-\s]\d{2})/);
-  const patientAbha = abhaMatch ? abhaMatch[1] : '91-9080-1563-90';
+  const patientAbha = abhaMatch ? abhaMatch[1] : 'Not on Document';
 
   return (
     <div className="bg-white text-slate-900 font-sans p-6 sm:p-8 max-w-[210mm] mx-auto space-y-4 leading-normal print:p-2 print:space-y-3.5 print:max-w-none">
@@ -103,7 +103,9 @@ export const ClinicalPrescriptionPrintReport: React.FC<ClinicalPrescriptionPrint
           <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700 font-medium pt-0.5">
             <div>
               <span className="text-slate-500 block text-[10px]">Age / Gender:</span>
-              <span className="font-semibold">{patientAge} / {patientGender}</span>
+              <span className="font-semibold">
+                {patientAge !== '—' || patientGender !== '—' ? `${patientAge} / ${patientGender}` : 'Not on Document'}
+              </span>
             </div>
             <div>
               <span className="text-slate-500 block text-[10px]">Health ID (ABHA):</span>
@@ -119,12 +121,12 @@ export const ClinicalPrescriptionPrintReport: React.FC<ClinicalPrescriptionPrint
             <span>Prescribing Physician & Facility</span>
           </div>
           <div className="text-sm font-black text-slate-900">
-            {prescriptionData.doctorName || 'Attending Physician'}
+            {prescriptionData.doctorName || 'Prescriber Not Specified'}
           </div>
           <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700 font-medium pt-0.5">
             <div>
               <span className="text-slate-500 block text-[10px]">Facility / Clinic:</span>
-              <span className="truncate block font-semibold">{prescriptionData.clinicName || 'MediCare Hospital Facility'}</span>
+              <span className="truncate block font-semibold">{prescriptionData.clinicName || 'Not Specified'}</span>
             </div>
             <div>
               <span className="text-slate-500 block text-[10px]">Consultation Date:</span>
@@ -328,7 +330,7 @@ export const ClinicalPrescriptionPrintReport: React.FC<ClinicalPrescriptionPrint
         {/* PHYSICIAN SIGNATURE BADGE */}
         <div className="border border-dashed border-slate-300 rounded-lg p-2 text-center shrink-0 min-w-[130px] bg-white">
           <span className="text-[9px] uppercase tracking-wider font-mono text-slate-400 block">Digitally Signed By</span>
-          <span className="text-xs font-black text-slate-800 block">{prescriptionData.doctorName || 'Dr. Arjun Kumar'}</span>
+          <span className="text-xs font-black text-slate-800 block">{prescriptionData.doctorName || 'Prescriber Not Specified'}</span>
           <span className="text-[8.5px] font-mono text-emerald-700 font-bold block flex items-center justify-center gap-0.5 mt-0.5">
             <FileCheck2 className="w-3 h-3 text-emerald-600 inline" /> RMP Validated
           </span>

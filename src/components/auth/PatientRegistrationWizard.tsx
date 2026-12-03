@@ -36,6 +36,7 @@ import { setAuthToken, clearAuthToken } from '../../services/apiClient';
 import { showGlobalToast } from '../common/GlobalToastManager';
 import { AUTH_CONFIG } from '../../config/authConfig';
 import { TermsProtocolModal, type LegalTab } from './TermsProtocolModal';
+import { PasswordStrengthMeter } from '../common/PasswordStrengthMeter';
 
 interface PatientRegistrationWizardProps {
   onNavigateHome: () => void;
@@ -180,23 +181,6 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
 
     return { value: roundedBmi, label, color, badgeColor };
   }, [weightKg, heightCm]);
-
-  // -------------------------------------------------------------
-  // PASSWORD STRENGTH CALCULATION
-  // -------------------------------------------------------------
-  const passwordStrength = useMemo(() => {
-    if (!password) return { score: 0, label: 'Empty', color: 'bg-slate-200 dark:bg-slate-700' };
-    let score = 0;
-    if (password.length >= 8) score++;
-    if (/[A-Z]/.test(password)) score++;
-    if (/[0-9]/.test(password)) score++;
-    if (/[^A-Za-z0-9]/.test(password)) score++;
-
-    if (score <= 1) return { score: 25, label: 'Weak', color: 'bg-rose-500' };
-    if (score === 2) return { score: 50, label: 'Fair', color: 'bg-amber-500' };
-    if (score === 3) return { score: 75, label: 'Good', color: 'bg-teal-500' };
-    return { score: 100, label: 'Strong', color: 'bg-emerald-500' };
-  }, [password]);
 
   // Countdown timer for OTP resend
   useEffect(() => {
@@ -969,17 +953,13 @@ export const PatientRegistrationWizard: React.FC<PatientRegistrationWizardProps>
 
                 {/* PASSWORD STRENGTH METER */}
                 {password && (
-                  <div className="mt-2 space-y-1">
-                    <div className="flex items-center justify-between text-[10px] font-bold uppercase font-mono">
-                      <span className="text-slate-500">Security Strength:</span>
-                      <span className="text-slate-800 dark:text-slate-200">{passwordStrength.label}</span>
-                    </div>
-                    <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
-                      <div
-                        className={`h-full transition-all duration-300 ${passwordStrength.color}`}
-                        style={{ width: `${passwordStrength.score}%` }}
-                      />
-                    </div>
+                  <div className="mt-2.5">
+                    <PasswordStrengthMeter
+                      password={password}
+                      confirmPassword={confirmPassword}
+                      emailHint={email}
+                      compact
+                    />
                   </div>
                 )}
                 {fieldErrors.password && (

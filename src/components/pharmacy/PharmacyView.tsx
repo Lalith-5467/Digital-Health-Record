@@ -33,6 +33,7 @@ import { fetchPatientPharmacyOrders, DHR_STATUS_PERCENT, DHR_STATUS_DISPLAY } fr
 import { socketService } from '../../services/socketService';
 import { pharmacyApi, medicineApi, prescriptionApi, profileApi } from '../../services/dhrApis';
 import { useLanguage } from '../../context/LanguageContext';
+import { formatOrderDisplayId, formatRxDisplayId } from '../../utils/orderFormat';
 
 interface UserProfile {
   name: string;
@@ -156,7 +157,7 @@ export const PharmacyView: React.FC<PharmacyViewProps> = ({
           const medNames = Array.isArray(rx.items) ? rx.items.map((it: any) => `${it.medicineName} ${it.dosage || ''}`.trim()) : [];
           return {
             id: rx.id,
-            doctorName: rx.doctor?.fullName || 'Attending Physician',
+            doctorName: rx.doctor?.fullName || rx.clinicName || '—',
             date: rx.createdAt ? new Date(rx.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—',
             medicinesCount: medNames.length,
             status: rx.status === 'COMPLETED' || rx.status === 'DISPENSED' ? 'Completed' : 'Active',
@@ -171,13 +172,15 @@ export const PharmacyView: React.FC<PharmacyViewProps> = ({
       if (Array.isArray(liveOrders)) {
         const mappedLive: ExtendedPharmacyOrder[] = liveOrders.map((bo) => ({
           id: bo.id,
+          orderNumber: bo.orderNumber,
+          createdAt: bo.orderedAt || bo.createdAt || undefined,
           date: bo.orderedAt ? new Date(bo.orderedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '—',
           pharmacyName: bo.pharmacy?.name || 'Registered Pharmacy',
           pharmacyId: bo.pharmacyId || bo.pharmacy?.pharmacyId || '—',
-          sourcePrescriptionId: bo.prescriptionId || '—',
-          doctorName: bo.prescription?.doctor?.fullName || 'Attending Physician',
+          sourcePrescriptionId: bo.prescriptionId || '',
+          doctorName: bo.prescription?.doctor?.fullName || '',
           patientName: bo.patient?.fullName || '—',
-          clinicName: 'Clinical Healthcare Centre',
+          clinicName: bo.prescription?.clinicName || bo.prescription?.doctor?.hospital || '',
           items: (bo.items || []).map((it) => ({
             name: it.medicineName,
             dosage: it.dosage,
@@ -544,8 +547,8 @@ export const PharmacyView: React.FC<PharmacyViewProps> = ({
               </div>
 
               <div>
-                <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                  Order #{activePendingOrder.id} • {activePendingOrder.pharmacyName}
+                <h3 className="text-lg font-extrabold text-slate-900 dark:text-white" title={activePendingOrder.id}>
+                  Order ID: {formatOrderDisplayId(activePendingOrder)} • {activePendingOrder.pharmacyName}
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 font-medium">
                   {activePendingOrder.status === 'PENDING' ? (
@@ -779,8 +782,8 @@ export const PharmacyView: React.FC<PharmacyViewProps> = ({
               >
                 <div className="space-y-2 flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-mono font-black text-slate-900 dark:text-white text-sm">
-                      #{order.id}
+                    <span title={order.id} className="font-mono font-black text-slate-900 dark:text-white text-sm">
+                      Order ID: {formatOrderDisplayId(order)}
                     </span>
 
                     {/* STATUS BADGE */}
@@ -816,15 +819,22 @@ export const PharmacyView: React.FC<PharmacyViewProps> = ({
                     )}
 
                     {order.sourcePrescriptionId && (
-                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-teal-500/10 text-[#00a896] dark:text-cyan-300 border border-teal-500/20 font-mono">
-                        Rx: #{order.sourcePrescriptionId}
+                      <span
+                        title={order.sourcePrescriptionId}
+                        className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-teal-500/10 text-[#00a896] dark:text-cyan-300 border border-teal-500/20 font-mono"
+                      >
+                        Rx: {formatRxDisplayId(order.sourcePrescriptionId)}
                       </span>
                     )}
                   </div>
 
                   <p className="text-slate-600 dark:text-slate-400 font-medium">
                     {order.date} • <strong className="text-slate-900 dark:text-slate-200 font-extrabold">{order.pharmacyName}</strong> ({order.deliveryMethod})
-                    {order.doctorName ? ` • Prescribed by ${order.doctorName}` : ''}
+                    {order.doctorName
+                      ? ` • Prescribed by ${order.doctorName}`
+                      : order.clinicName
+                      ? ` • Clinic: ${order.clinicName}`
+                      : ''}
                   </p>
 
                   {order.status === 'Declined by Pharmacist' && order.declineReason && (

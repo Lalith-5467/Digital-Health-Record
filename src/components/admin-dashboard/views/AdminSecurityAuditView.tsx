@@ -34,6 +34,31 @@ const formatIp = (ip: string) => {
   return ip;
 };
 import { adminApi } from '../../../services/dhrApis';
+import { formatOrderDisplayId, formatPatientDisplayId } from '../../../utils/orderFormat';
+
+const formatReadableDetails = (log: any): string => {
+  const raw = log?.details;
+  if (!raw) return '—';
+  try {
+    const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (typeof obj !== 'object' || obj === null) return String(raw);
+    const parts: string[] = [];
+    if (obj.previousStatus && obj.newStatus) {
+      parts.push(`Status: ${obj.previousStatus} → ${obj.newStatus}`);
+    } else if (obj.status) {
+      parts.push(`Status: ${obj.status}`);
+    }
+    if (obj.amount !== undefined) parts.push(`Amount: ₹${obj.amount}`);
+    if (obj.paymentMethod) parts.push(`Method: ${String(obj.paymentMethod).replace(/_/g, ' ')}`);
+    if (obj.declineReason) parts.push(`Reason: ${obj.declineReason}`);
+    if (obj.reason) parts.push(`Reason: ${obj.reason}`);
+    if (obj.itemCount !== undefined) parts.push(`Items: ${obj.itemCount}`);
+    if (parts.length > 0) return parts.join(' • ');
+  } catch {
+    // non-JSON plain text details
+  }
+  return String(raw);
+};
 
 interface AdminSecurityAuditViewProps {
   currentRole: 'Admin' | 'Super Admin';
@@ -141,6 +166,27 @@ export const AdminSecurityAuditView: React.FC<AdminSecurityAuditViewProps> = ({ 
                   Triggered by: <strong className="text-slate-900 dark:text-white">{ev.userName || ev.userEmail || 'System'}</strong> ({ev.userRole || 'SYSTEM'})
                 </p>
 
+                {(ev.orderNumber || ev.orderId || ev.patientNumber || ev.patientId) && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                    {(ev.orderNumber || (ev.entityType === 'pharmacy_orders' && ev.entityId)) && (
+                      <span
+                        title={ev.orderId || ev.entityId}
+                        className="px-2 py-0.5 rounded bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-cyan-300 border border-teal-200 dark:border-teal-800/60 font-bold"
+                      >
+                        Order: {ev.orderNumber || formatOrderDisplayId({ id: ev.orderId || ev.entityId, orderedAt: ev.createdAt })}
+                      </span>
+                    )}
+                    {(ev.patientNumber || ev.patientId) && (
+                      <span
+                        title={ev.patientId}
+                        className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-bold"
+                      >
+                        Patient: {ev.patientNumber || formatPatientDisplayId(ev.patientId)}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
                   <span>IP: {ev.ipAddress || '127.0.0.1'}</span>
                   <span className="text-slate-500">{new Date(ev.createdAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
@@ -167,7 +213,7 @@ export const AdminSecurityAuditView: React.FC<AdminSecurityAuditViewProps> = ({ 
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="Search action or details..."
+                placeholder="Search action, Order ID (ORD-...), Patient ID (PAT-...), or details..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="h-9 pl-9 pr-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-rose-500"
@@ -215,40 +261,69 @@ export const AdminSecurityAuditView: React.FC<AdminSecurityAuditViewProps> = ({ 
                 <tr className="bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-700/80 text-[11px] uppercase font-semibold tracking-wider text-slate-500 dark:text-slate-400">
                   <th className="py-3 px-5">Timestamp</th>
                   <th className="py-3 px-4">Action</th>
-                  <th className="py-3 px-4">Module</th>
-                  <th className="py-3 px-4">Actor</th>
-                  <th className="py-3 px-4">IP Address</th>
-                  <th className="py-3 px-5">Details</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 text-xs font-medium">
-                {logs.map((log: any) => (
-                  <tr key={log.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
-                    <td className="py-3 px-5 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                      {new Date(log.createdAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                    </td>
-                    <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white">
-                      {formatActionTitle(log.action)}
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/70 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800/50">
-                        {formatEntityName(log.entityType)}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div>
-                        <p className="text-slate-900 dark:text-white font-semibold">{log.userName || log.userEmail || 'System Gateway'}</p>
-                        <p className="text-[11px] text-slate-400 font-normal">{log.userRole || 'System'}</p>
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-slate-500 dark:text-slate-400">
-                      {formatIp(log.ipAddress)}
-                    </td>
-                    <td className="py-3 px-5 max-w-xs truncate text-xs text-slate-500 dark:text-slate-400" title={log.details || ''}>
-                      {log.details || '—'}
-                    </td>
+                    <th className="py-3 px-4">Module & Record IDs</th>
+                    <th className="py-3 px-4">Actor</th>
+                    <th className="py-3 px-4">IP Address</th>
+                    <th className="py-3 px-5">Details</th>
                   </tr>
-                ))}
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 text-xs font-medium">
+                  {logs.map((log: any) => {
+                    const orderRef =
+                      log.orderNumber ||
+                      (log.entityType === 'pharmacy_orders' && (log.orderId || log.entityId)
+                        ? formatOrderDisplayId({ id: log.orderId || log.entityId, orderedAt: log.createdAt })
+                        : '');
+                    const patientRef =
+                      log.patientNumber ||
+                      (log.patientId ? formatPatientDisplayId(log.patientId) : '');
+
+                    return (
+                    <tr key={log.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
+                      <td className="py-3 px-5 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        {new Date(log.createdAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                      </td>
+                      <td className="py-3 px-4 font-semibold text-slate-900 dark:text-white">
+                        {formatActionTitle(log.action)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/70 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800/50">
+                            {formatEntityName(log.entityType)}
+                          </span>
+                          {orderRef && (
+                            <span
+                              title={log.orderId || log.entityId}
+                              className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200 dark:bg-teal-950/40 dark:text-cyan-300 dark:border-teal-800/50"
+                            >
+                              {orderRef}
+                            </span>
+                          )}
+                          {patientRef && (
+                            <span
+                              title={log.patientId}
+                              className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
+                            >
+                              {patientRef}{log.patientName ? ` • ${log.patientName}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div>
+                          <p className="text-slate-900 dark:text-white font-semibold">{log.userName || log.userEmail || 'System Gateway'}</p>
+                          <p className="text-[11px] text-slate-400 font-normal">{log.userRole || 'System'}</p>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-500 dark:text-slate-400">
+                        {formatIp(log.ipAddress)}
+                      </td>
+                      <td className="py-3 px-5 max-w-xs truncate text-xs text-slate-500 dark:text-slate-400" title={log.details || ''}>
+                        {formatReadableDetails(log)}
+                      </td>
+                    </tr>
+                    );
+                  })}
               </tbody>
             </table>
           </div>
