@@ -132,8 +132,44 @@ export const normalizeRole = (role?: string): string => {
   }
 };
 
-export const getPortalFromPathOrRole = (path: string, userRole: string = 'Patient'): 'admin' | 'hospital' | 'pharmacist' | 'doctor' | 'nurse' | 'insurance' | 'caregiver' | 'user' => {
+const AUTH_ROUTE_SEGMENTS = new Set([
+  'login',
+  'register',
+  'forgot-password',
+  'hospital-login',
+  'hospital-register',
+  'admin-login',
+]);
+
+const sanitizeDashboardNav = (nav?: string | null): string => {
+  const clean = (nav || '').trim().toLowerCase().replace(/^\/+|\/+$/g, '');
+  if (!clean || AUTH_ROUTE_SEGMENTS.has(clean)) {
+    return 'dashboard';
+  }
+  return clean;
+};
+
+export const getPortalFromPathOrRole = (
+  path: string,
+  userRole?: string,
+  preferRole: boolean = false
+): 'admin' | 'hospital' | 'pharmacist' | 'doctor' | 'nurse' | 'insurance' | 'caregiver' | 'user' => {
   const p = path.toLowerCase();
+  const normalizedRole = userRole ? normalizeRole(userRole) : '';
+
+  if (preferRole && normalizedRole) {
+    if (normalizedRole === 'Doctor') return 'doctor';
+    if (normalizedRole === 'Pharmacist') return 'pharmacist';
+    if (normalizedRole === 'Nurse') return 'nurse';
+    if (normalizedRole === 'Insurance') return 'insurance';
+    if (normalizedRole === 'Caregiver') return 'caregiver';
+    if (normalizedRole === 'Patient') return 'user';
+    if (normalizedRole === 'Admin' || normalizedRole === 'Super Admin') {
+      if (p.startsWith('/hospital') || p.startsWith('/hospital-admin')) return 'hospital';
+      return 'admin';
+    }
+  }
+
   if (p.startsWith('/hospital') || p.startsWith('/hospital-admin')) return 'hospital';
   if (p.startsWith('/admin') || p.startsWith('/superadmin') || p.startsWith('/super-admin') || p.startsWith('/super_admin')) return 'admin';
   if (p.startsWith('/doctor')) return 'doctor';
@@ -143,7 +179,7 @@ export const getPortalFromPathOrRole = (path: string, userRole: string = 'Patien
   if (p.startsWith('/caregiver')) return 'caregiver';
   if (p.startsWith('/user')) return 'user';
   
-  const role = normalizeRole(userRole);
+  const role = normalizedRole || normalizeRole(userRole);
   if (role === 'Admin' || role === 'Super Admin') return 'admin';
   if (role === 'Doctor') return 'doctor';
   if (role === 'Pharmacist') return 'pharmacist';
@@ -159,9 +195,21 @@ const getURLPathForRoute = (page: string, navId?: string, userRole: string = 'Pa
   if (page === 'hospital-register') return '/hospital/register';
   const pathLower = (currentPath || (typeof window !== 'undefined' ? window.location.pathname : '')).toLowerCase();
 
-  // If user is already on a hospital management portal route, keep the current hospital route exactly
-  if (pathLower.startsWith('/hospital') || pathLower.startsWith('/hospital-admin')) {
-    return currentPath || (typeof window !== 'undefined' ? window.location.pathname : '/hospital/dashboard');
+  // Keep sub-paths inside hospital dashboard ONLY when authenticated user is actually Admin/Hospital Admin on dashboard
+  if (
+    page === 'dashboard' &&
+    (userRole === 'Admin' || userRole === 'Super Admin') &&
+    (pathLower.startsWith('/hospital') || pathLower.startsWith('/hospital-admin'))
+  ) {
+    if (
+      pathLower === '/hospital/login' ||
+      pathLower === '/hospital/register' ||
+      pathLower === '/hospital-login' ||
+      pathLower === '/hospital-register'
+    ) {
+      return '/hospital/dashboard';
+    }
+    return currentPath || '/hospital/dashboard';
   }
 
   if (page === 'login') {
@@ -187,8 +235,8 @@ const getURLPathForRoute = (page: string, navId?: string, userRole: string = 'Pa
     return '/register';
   }
   if (page === 'dashboard') {
-    const nav = navId || 'dashboard';
-    const portal = getPortalFromPathOrRole(pathLower, userRole);
+    const nav = sanitizeDashboardNav(navId);
+    const portal = getPortalFromPathOrRole(pathLower, userRole, true);
 
     if (portal === 'hospital') return `/hospital/${nav}`;
     if (portal === 'admin') {
@@ -271,6 +319,7 @@ const getInitialAppState = () => {
   } catch {}
   if (!savedUser) {
     if (isDoctorPath) savedUser = localStorage.getItem('doctor_user');
+    else if (isPharmacistPath) savedUser = localStorage.getItem('pharmacist_user');
     else if (isUserPath) savedUser = localStorage.getItem('patient_user');
   }
   if (!savedUser) {
@@ -324,7 +373,8 @@ const getInitialAppState = () => {
   }
 
   let page: 'home' | 'about' | 'login' | 'register' | 'dashboard' | 'hospital-login' | 'hospital-register' = 'home';
-  let nav = target ? (NAV_MAP[target] || target) : (savedNav || 'dashboard');
+  const rawNav = target ? (NAV_MAP[target] || target) : (savedNav || 'dashboard');
+  let nav = sanitizeDashboardNav(rawNav);
 
   // Role detection for authentication forms
   let targetRole: 'patient' | 'doctor' | 'caregiver' | 'pharmacist' | 'nurse' | 'insurance' = 'patient';
@@ -493,6 +543,8 @@ export const App: React.FC = () => {
               localStorage.setItem('patient_user_name', refreshedUser.name);
             } else if (normalizedRole === 'Doctor') {
               localStorage.setItem('doctor_user', JSON.stringify(refreshedUser));
+            } else if (normalizedRole === 'Pharmacist') {
+              localStorage.setItem('pharmacist_user', JSON.stringify(refreshedUser));
             }
             localStorage.setItem('app_is_logged_in', 'true');
           }
@@ -644,21 +696,47 @@ export const App: React.FC = () => {
     };
   }, [isLoggedIn, user?.role, currentPage]);
 
-  // Listen for local profile/user updates
+  // Listen for local profile/user updates (strictly scoped to the active portal/role of this tab)
   React.useEffect(() => {
-    const handleUserUpdated = () => {
-      const savedUser = localStorage.getItem('app_user');
-      if (savedUser) {
-        try {
-          const parsed = JSON.parse(savedUser);
-          if (parsed && parsed.name) {
-            setUser((prev: any) => ({
-              ...(prev || {}),
-              ...parsed
-            }));
+    const handleUserUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<any>)?.detail;
+      let tabUserRaw: string | null = null;
+      try {
+        tabUserRaw = sessionStorage.getItem('tab_app_user');
+      } catch {}
+      const candidate =
+        detail?.user ||
+        (() => {
+          const raw = tabUserRaw || localStorage.getItem('app_user');
+          if (!raw) return null;
+          try {
+            return JSON.parse(raw);
+          } catch {
+            return null;
           }
-        } catch {}
-      }
+        })();
+      if (!candidate || !candidate.name) return;
+
+      setUser((prev: any) => {
+        const prevRole = prev?.role ? normalizeRole(prev.role) : null;
+        const nextRole = candidate?.role ? normalizeRole(candidate.role) : prevRole;
+        const expectedRole = detail?.expectedRole ? normalizeRole(detail.expectedRole) : null;
+        // Never allow another tab's/role's profile update to overwrite this tab's active role
+        if (prevRole && nextRole && prevRole !== nextRole) {
+          return prev;
+        }
+        if (prevRole && expectedRole && prevRole !== expectedRole) {
+          return prev;
+        }
+        if (!doesRoleMatchCurrentPortal(nextRole || prevRole, window.location.pathname)) {
+          return prev;
+        }
+        return {
+          ...(prev || {}),
+          ...candidate,
+          role: prevRole || nextRole || prev?.role,
+        };
+      });
     };
     window.addEventListener('app_user_updated', handleUserUpdated);
     return () => window.removeEventListener('app_user_updated', handleUserUpdated);
@@ -682,11 +760,35 @@ export const App: React.FC = () => {
       const norm = normalizeRole(user.role);
       if (norm === 'Patient') localStorage.setItem('patient_user', JSON.stringify(user));
       else if (norm === 'Doctor') localStorage.setItem('doctor_user', JSON.stringify(user));
+      else if (norm === 'Pharmacist') localStorage.setItem('pharmacist_user', JSON.stringify(user));
     } else {
       localStorage.removeItem('app_user');
     }
 
-    const targetUrl = getURLPathForRoute(currentPage, initialNavId, user?.role || 'Patient', window.location.pathname);
+    const activePortal = user?.role ? getPortalFromPathOrRole(window.location.pathname, user.role, true) : null;
+    const pathLowerNow = window.location.pathname.toLowerCase();
+    const isAlreadyInActivePortalSubRoute =
+      currentPage === 'dashboard' &&
+      isLoggedIn &&
+      activePortal &&
+      !pathLowerNow.endsWith('/login') &&
+      !pathLowerNow.endsWith('/register') &&
+      ((activePortal === 'pharmacist' && pathLowerNow.startsWith('/pharmacist/')) ||
+        (activePortal === 'doctor' && pathLowerNow.startsWith('/doctor/')) ||
+        (activePortal === 'nurse' && pathLowerNow.startsWith('/nurse/')) ||
+        (activePortal === 'caregiver' && pathLowerNow.startsWith('/caregiver/')) ||
+        (activePortal === 'insurance' && pathLowerNow.startsWith('/insurance/')) ||
+        (activePortal === 'user' && pathLowerNow.startsWith('/user/')) ||
+        (activePortal === 'hospital' && pathLowerNow.startsWith('/hospital/')) ||
+        (activePortal === 'admin' &&
+          (pathLowerNow.startsWith('/admin/') ||
+            pathLowerNow.startsWith('/superadmin/') ||
+            pathLowerNow.startsWith('/super-admin/') ||
+            pathLowerNow.startsWith('/super_admin/'))));
+
+    const targetUrl = isAlreadyInActivePortalSubRoute
+      ? window.location.pathname
+      : getURLPathForRoute(currentPage, initialNavId, user?.role || 'Patient', window.location.pathname);
     if (window.location.pathname !== targetUrl) {
       window.history.pushState(null, '', targetUrl);
     }
@@ -780,7 +882,7 @@ export const App: React.FC = () => {
         if (loggedIn) {
           setCurrentPage('dashboard');
           if (target) {
-            setInitialNavId(NAV_MAP[target] || target);
+            setInitialNavId(sanitizeDashboardNav(NAV_MAP[target] || target));
           }
         } else {
           setCurrentPage('login');
@@ -827,9 +929,27 @@ export const App: React.FC = () => {
     };
 
     const pendingNav = localStorage.getItem('pending_nav_target');
-    const targetNav = pendingNav ? (NAV_MAP[pendingNav] || pendingNav) : 'dashboard';
+    const mappedPending = pendingNav ? (NAV_MAP[pendingNav] || pendingNav) : 'dashboard';
+    const targetNav = sanitizeDashboardNav(mappedPending);
     if (pendingNav) {
       localStorage.removeItem('pending_nav_target');
+    }
+
+    const authRoleKeyMap: Record<string, 'patient' | 'doctor' | 'caregiver' | 'pharmacist' | 'nurse' | 'insurance'> = {
+      Patient: 'patient',
+      Doctor: 'doctor',
+      Caregiver: 'caregiver',
+      Pharmacist: 'pharmacist',
+      Nurse: 'nurse',
+      Insurance: 'insurance',
+    };
+    if (authRoleKeyMap[userRole]) {
+      setSelectedAuthRole(authRoleKeyMap[userRole]);
+    }
+
+    const nextUrl = getURLPathForRoute('dashboard', targetNav, userRole, window.location.pathname);
+    if (nextUrl && window.location.pathname !== nextUrl) {
+      window.history.pushState(null, '', nextUrl);
     }
 
     setIsLoggedIn(true);
@@ -849,10 +969,8 @@ export const App: React.FC = () => {
       localStorage.setItem('patient_user_name', newUser.name);
     } else if (userRole === 'Doctor') {
       localStorage.setItem('doctor_user', JSON.stringify(newUser));
-    }
-    const nextUrl = getURLPathForRoute('dashboard', targetNav, userRole, window.location.pathname);
-    if (nextUrl && window.location.pathname !== nextUrl) {
-      window.history.pushState(null, '', nextUrl);
+    } else if (userRole === 'Pharmacist') {
+      localStorage.setItem('pharmacist_user', JSON.stringify(newUser));
     }
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
@@ -879,6 +997,7 @@ export const App: React.FC = () => {
     const isHospitalPath = window.location.pathname.toLowerCase().startsWith('/hospital');
 
     clearPortalAuthToken();
+    setSelectedAuthRole('patient');
     setIsLoggedIn(false);
     setUser(null);
 
@@ -977,21 +1096,71 @@ export const App: React.FC = () => {
       window.scrollTo({ top: 0, behavior: 'instant' });
       return;
     }
-    if (id === 'login') {
+    const roleAuthMatch = id.match(/^(doctor|nurse|pharmacist|caregiver|insurance|user)\/(login|register)$/);
+    if (roleAuthMatch) {
+      const portalSeg = roleAuthMatch[1];
+      const modeSeg = roleAuthMatch[2] as 'login' | 'register';
+      try {
+        window.dispatchEvent(new Event('clear_all_toasts'));
+      } catch {}
+      setSelectedAuthRole(portalSeg === 'user' ? 'patient' : (portalSeg as any));
+      setCurrentPage(modeSeg);
+      window.history.pushState(null, '', `/${portalSeg}/${modeSeg}`);
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      return;
+    }
+    if (id === 'admin/login' || id === 'admin-login') {
       try {
         window.dispatchEvent(new Event('clear_all_toasts'));
       } catch {}
       setCurrentPage('login');
-      window.history.pushState(null, '', '/login');
+      window.history.pushState(null, '', '/admin/login');
       window.scrollTo({ top: 0, behavior: 'instant' });
       return;
     }
-    if (id === 'register') {
+    if (id === 'login' || id === 'register') {
+      const targetMode = id as 'login' | 'register';
       try {
         window.dispatchEvent(new Event('clear_all_toasts'));
       } catch {}
-      setCurrentPage('register');
-      window.history.pushState(null, '', '/register');
+      const pathLowerNow = typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : '/';
+      const fromLandingOrHospital =
+        currentPage === 'home' ||
+        currentPage === 'about' ||
+        pathLowerNow.startsWith('/hospital');
+      const activePortalFromPath: 'patient' | 'doctor' | 'caregiver' | 'pharmacist' | 'nurse' | 'insurance' | null =
+        pathLowerNow.startsWith('/doctor')
+          ? 'doctor'
+          : pathLowerNow.startsWith('/nurse')
+          ? 'nurse'
+          : pathLowerNow.startsWith('/pharmacist')
+          ? 'pharmacist'
+          : pathLowerNow.startsWith('/caregiver')
+          ? 'caregiver'
+          : pathLowerNow.startsWith('/insurance')
+          ? 'insurance'
+          : null;
+
+      if (!fromLandingOrHospital && (activePortalFromPath || ((currentPage === 'login' || currentPage === 'register') && selectedAuthRole !== 'patient'))) {
+        const preservedRole = activePortalFromPath || selectedAuthRole;
+        setSelectedAuthRole(preservedRole);
+        setCurrentPage(targetMode);
+        window.history.pushState(null, '', `/${preservedRole}/${targetMode}`);
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        return;
+      }
+
+      if (!fromLandingOrHospital && pathLowerNow.startsWith('/user')) {
+        setSelectedAuthRole('patient');
+        setCurrentPage(targetMode);
+        window.history.pushState(null, '', `/user/${targetMode}`);
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        return;
+      }
+
+      setSelectedAuthRole('patient');
+      setCurrentPage(targetMode);
+      window.history.pushState(null, '', `/${targetMode}`);
       window.scrollTo({ top: 0, behavior: 'instant' });
       return;
     }
@@ -1103,7 +1272,11 @@ export const App: React.FC = () => {
     }
 
     // 7. Authenticated user navigation to dashboard portal tab
-    const activeNav = NAV_MAP[id] || id;
+    const activeNav = sanitizeDashboardNav(NAV_MAP[id] || id);
+    const nextDashUrl = getURLPathForRoute('dashboard', activeNav, user?.role || 'Patient', window.location.pathname);
+    if (nextDashUrl && window.location.pathname !== nextDashUrl) {
+      window.history.pushState(null, '', nextDashUrl);
+    }
     setInitialNavId(activeNav);
     setCurrentPage('dashboard');
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -1199,7 +1372,7 @@ export const App: React.FC = () => {
             />
           ) : currentPage === 'dashboard' ? (
             (() => {
-              const currentPortal = getPortalFromPathOrRole(window.location.pathname, user?.role || 'Patient');
+              const currentPortal = getPortalFromPathOrRole(window.location.pathname, user?.role || 'Patient', Boolean(isLoggedIn && user?.role));
               const token = getAuthToken();
               const isActuallyLoggedIn = Boolean(isLoggedIn && token);
 
@@ -1224,9 +1397,19 @@ export const App: React.FC = () => {
                     />
                   );
                 }
+                const fallbackRole =
+                  currentPortal === 'doctor' ||
+                  currentPortal === 'nurse' ||
+                  currentPortal === 'caregiver' ||
+                  currentPortal === 'pharmacist' ||
+                  currentPortal === 'insurance'
+                    ? currentPortal
+                    : currentPortal === 'user'
+                    ? 'patient'
+                    : selectedAuthRole;
                 return (
                   <LoginPage 
-                    initialRole={selectedAuthRole}
+                    initialRole={fallbackRole}
                     onNavigateHome={() => handleNavigate('home')}
                     onNavigate={handleNavigate}
                     onSuccessLogin={handleSuccessLogin}

@@ -384,6 +384,22 @@ export const AdminDashboardHomeView: React.FC<AdminDashboardHomeViewProps> = ({
                         <span className={`px-2 py-0.5 rounded-md text-[11px] font-medium border ${visuals.badgeBg}`}>
                           {entityName}
                         </span>
+                        {log.orderNumber && (
+                          <span
+                            title={log.orderId || log.entityId}
+                            className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-teal-50 text-teal-800 border border-teal-200 dark:bg-teal-950/40 dark:text-cyan-300 dark:border-teal-800/50"
+                          >
+                            {log.orderNumber}
+                          </span>
+                        )}
+                        {log.patientNumber && (
+                          <span
+                            title={log.patientId}
+                            className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
+                          >
+                            {log.patientNumber}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
                         <span>Triggered by <strong className="font-semibold text-slate-700 dark:text-slate-200">{userName}</strong></span>

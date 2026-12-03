@@ -5,6 +5,7 @@ import { AuditService } from './audit.service';
 import { PharmacyService } from './pharmacy.service';
 import { CaregiverService } from './caregiver.service';
 import { emitOrderStatusUpdate } from '../socket';
+import { formatOrderCode, formatPatientCode } from '../utils/idFormatters';
 
 const OrderStatus = {
   PENDING: 'PENDING',
@@ -216,6 +217,27 @@ export class PharmacyOrderService {
   }
 
   /**
+   * Helper: Build consistent, human-readable Order + Patient audit metadata from real DB fields
+   */
+  private static buildAuditOrderDetails(order: any, extra: Record<string, unknown> = {}) {
+    const orderedDate = order?.orderedAt || order?.createdAt;
+    const orderNumber = formatOrderCode(order?.id, orderedDate);
+    const patientNumber = order?.patientId
+      ? formatPatientCode(order?.patient?.id || order.patientId, order?.patient?.createdAt)
+      : null;
+
+    return {
+      orderId: order?.id || null,
+      orderNumber: orderNumber || null,
+      patientId: order?.patientId || null,
+      patientNumber: patientNumber || null,
+      patientName: order?.patient?.fullName || null,
+      pharmacyId: order?.pharmacyId || null,
+      ...extra,
+    };
+  }
+
+  /**
    * Helper: Hydrate order with real total calculation and authoritative status timeline
    */
   private static async hydrateOrder(order: any): Promise<any> {
@@ -273,10 +295,25 @@ export class PharmacyOrderService {
       }
     }
 
-    // 2. Attach statusTimeline and payment information
+    // 2. Attach deterministic display Order ID, Patient ID, statusTimeline and payment information
     const statusTimeline = await this.buildOrderTimeline(order.id, order);
+    const orderedDate = order.orderedAt || order.createdAt;
+    const orderNumber = formatOrderCode(order.id, orderedDate);
+    const patientNumber = order.patientId
+      ? formatPatientCode(order.patient?.id || order.patientId, order.patient?.createdAt)
+      : null;
+    const hydratedPatient = order.patient
+      ? {
+          ...order.patient,
+          patientNumber,
+        }
+      : order.patient;
+
     return {
       ...order,
+      orderNumber,
+      patientNumber,
+      patient: hydratedPatient,
       paymentStatus: order.paymentStatus || 'PENDING',
       paymentMethod: order.paymentMethod || null,
       paidAt: order.paidAt ? new Date(order.paidAt).toISOString() : null,
@@ -465,6 +502,7 @@ export class PharmacyOrderService {
               fullName: true,
               gender: true,
               bloodGroup: true,
+              createdAt: true,
             },
           },
         },
@@ -486,12 +524,12 @@ export class PharmacyOrderService {
       entityType: 'pharmacy_orders',
       entityId: order.id,
       ipAddress,
-      details: {
+      details: this.buildAuditOrderDetails(order, {
         prescriptionId: prescription.id,
         pharmacyId: pharmacy.pharmacyId,
         itemCount: order.items.length,
         status: order.status,
-      },
+      }),
     });
 
     const hydratedOrder = await this.hydrateOrder(order);
@@ -516,7 +554,7 @@ export class PharmacyOrderService {
         data: {
           userId: prescription.patient.userId,
           title: 'Pharmacy Order Placed',
-          message: `Your prescription order #${hydratedOrder.id.slice(-6)} has been placed with ${pharmacy.name}.`,
+          message: `Your prescription order ${hydratedOrder.orderNumber || formatOrderCode(hydratedOrder.id)} has been placed with ${pharmacy.name}.`,
           type: 'ORDER',
           category: 'Pharmacy',
           relatedModule: `orders:${hydratedOrder.id}`,
@@ -531,7 +569,7 @@ export class PharmacyOrderService {
         data: {
           userId: ph.userId,
           title: 'New Pharmacy Order Received',
-          message: `Order #${hydratedOrder.id.slice(-6)} from ${prescription.patient?.fullName || 'Patient'} (${hydratedOrder.items.length} items) is ready for fulfillment.`,
+          message: `Order ${hydratedOrder.orderNumber || formatOrderCode(hydratedOrder.id)} from ${prescription.patient?.fullName || 'Patient'} (${hydratedOrder.items.length} items) is ready for fulfillment.`,
           type: 'ORDER',
           category: 'Pharmacy',
           relatedModule: `orders:${hydratedOrder.id}`,
@@ -644,13 +682,23 @@ export class PharmacyOrderService {
               fullName: true,
               gender: true,
               bloodGroup: true,
+              createdAt: true,
             },
           },
           prescription: {
             select: {
               id: true,
               diagnosis: true,
+              clinicName: true,
               issuedAt: true,
+              doctor: {
+                select: {
+                  id: true,
+                  fullName: true,
+                  speciality: true,
+                  hospital: true,
+                },
+              },
             },
           },
         },
@@ -806,12 +854,10 @@ export class PharmacyOrderService {
       entityType: 'pharmacy_orders',
       entityId: updatedOrder.id,
       ipAddress,
-      details: {
-        orderId: updatedOrder.id,
-        pharmacyId: updatedOrder.pharmacyId,
+      details: this.buildAuditOrderDetails(updatedOrder, {
         previousStatus: OrderStatus.PENDING,
         newStatus: OrderStatus.ACCEPTED,
-      },
+      }),
     });
 
     const hydrated = await this.hydrateOrder(updatedOrder);
@@ -892,13 +938,11 @@ export class PharmacyOrderService {
       entityType: 'pharmacy_orders',
       entityId: updatedOrder.id,
       ipAddress,
-      details: {
-        orderId: updatedOrder.id,
-        pharmacyId: updatedOrder.pharmacyId,
+      details: this.buildAuditOrderDetails(updatedOrder, {
         previousStatus: OrderStatus.PENDING,
         newStatus: OrderStatus.DECLINED,
         declineReason: reason || null,
-      },
+      }),
     });
 
     const hydrated = await this.hydrateOrder(updatedOrder);
@@ -1081,12 +1125,10 @@ export class PharmacyOrderService {
       entityType: 'pharmacy_orders',
       entityId: updatedOrder.id,
       ipAddress,
-      details: {
-        orderId: updatedOrder.id,
-        pharmacyId: updatedOrder.pharmacyId,
+      details: this.buildAuditOrderDetails(updatedOrder, {
         previousStatus: order.status,
         newStatus: updatedOrder.status,
-      },
+      }),
     });
 
     const hydrated = await this.hydrateOrder(updatedOrder);
@@ -1121,7 +1163,7 @@ export class PharmacyOrderService {
         data: {
           userId: hydrated.patient.userId,
           title: 'Pharmacy Order Update',
-          message: statusMessages[hydrated.status] || `Your order #${hydrated.id.slice(-6)} is now ${hydrated.status.replace(/_/g, ' ')}.`,
+          message: statusMessages[hydrated.status] || `Your order ${hydrated.orderNumber || formatOrderCode(hydrated.id)} is now ${hydrated.status.replace(/_/g, ' ')}.`,
           type: 'ORDER',
           category: 'Pharmacy',
           relatedModule: `orders:${hydrated.id}`,
@@ -1182,7 +1224,10 @@ export class PharmacyOrderService {
       entityType: 'pharmacy_orders',
       entityId: updated.id,
       ipAddress,
-      details: { reason: reason || 'Cancelled by patient', previousStatus: order.status },
+      details: this.buildAuditOrderDetails(updated, {
+        reason: reason || 'Cancelled by patient',
+        previousStatus: order.status,
+      }),
     });
 
     const hydrated = await this.hydrateOrder(updated);
@@ -1439,13 +1484,12 @@ export class PharmacyOrderService {
       entityType: 'pharmacy_orders',
       entityId: order.id,
       ipAddress,
-      details: {
-        orderId: order.id,
+      details: this.buildAuditOrderDetails(updatedOrder, {
         amount: calculatedAmount,
         paymentMethod: method,
         paymentStatus,
         transactionRef: txnRef,
-      },
+      }),
     });
 
     const hydrated = await this.hydrateOrder(updatedOrder);
@@ -1477,8 +1521,8 @@ export class PharmacyOrderService {
             userId: ph.userId,
             title: isPaid ? 'Pharmacy Order Paid' : 'Cash on Pickup Selected',
             message: isPaid
-              ? `Order #${order.id.slice(-6)}: Payment of ₹${calculatedAmount} confirmed via ${method}. Ready for dispensing.`
-              : `Order #${order.id.slice(-6)}: Patient elected to pay ₹${calculatedAmount} cash at pharmacy counter.`,
+              ? `Order ${hydrated.orderNumber || formatOrderCode(order.id)}: Payment of ₹${calculatedAmount} confirmed via ${method}. Ready for dispensing.`
+              : `Order ${hydrated.orderNumber || formatOrderCode(order.id)}: Patient elected to pay ₹${calculatedAmount} cash at pharmacy counter.`,
             type: 'ORDER',
             category: 'Pharmacy',
             relatedModule: `orders:${order.id}`,
@@ -1599,12 +1643,11 @@ export class PharmacyOrderService {
       entityType: 'pharmacy_orders',
       entityId: order.id,
       ipAddress,
-      details: {
-        orderId: order.id,
+      details: this.buildAuditOrderDetails(updatedOrder, {
         amount: calculatedAmount,
         paymentMethod: 'CASH_AT_PHARMACY',
         transactionRef: txnRef,
-      },
+      }),
     });
 
     const hydrated = await this.hydrateOrder(updatedOrder);
@@ -1631,7 +1674,7 @@ export class PharmacyOrderService {
         data: {
           userId: order.patient.userId,
           title: 'Pharmacy Cash Payment Received',
-          message: `Your cash payment of ₹${calculatedAmount} for Order #${order.id.slice(-6)} has been verified. The pharmacist can now dispense your medications.`,
+          message: `Your cash payment of ₹${calculatedAmount} for Order ${hydrated.orderNumber || formatOrderCode(order.id)} has been verified. The pharmacist can now dispense your medications.`,
           type: 'ORDER',
           category: 'Pharmacy',
           relatedModule: `orders:${order.id}`,

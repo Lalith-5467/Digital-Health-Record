@@ -21,7 +21,8 @@ import {
   Printer,
   X,
   FileCheck2,
-  FileText
+  FileText,
+  Maximize2
 } from 'lucide-react';
 import type { StructuredPrescription } from '../../utils/prescriptionExtractor';
 import {
@@ -36,20 +37,27 @@ interface PrescriptionClinicalAnalysisViewProps {
   prescriptionData: StructuredPrescription;
   onToast?: (message: string) => void;
   isCompact?: boolean;
+  isModalView?: boolean;
+  onCloseModal?: () => void;
 }
 
 export const PrescriptionClinicalAnalysisView: React.FC<PrescriptionClinicalAnalysisViewProps> = ({
   prescriptionData,
-  onToast
+  onToast,
+  isModalView = false,
+  onCloseModal
 }) => {
   const [activeTab, setActiveTab] = useState<'drugs' | 'schedule' | 'safety' | 'lifestyle'>('drugs');
-  const [expandedDrugId, setExpandedDrugId] = useState<string | null>(null);
+  const [expandedDrugIds, setExpandedDrugIds] = useState<string[]>([]);
   const [copied, setCopied] = useState<boolean>(false);
+  const [isFullViewOpen, setIsFullViewOpen] = useState<boolean>(false);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false);
   const [printMountTarget, setPrintMountTarget] = useState<HTMLElement | null>(null);
 
-  // Set up print mount container and event listeners
+  // Set up print mount container and event listeners (single root instance only)
   useEffect(() => {
+    if (isModalView) return;
+
     let mount = document.getElementById('print-mount-root');
     if (!mount) {
       mount = document.createElement('div');
@@ -72,19 +80,29 @@ export const PrescriptionClinicalAnalysisView: React.FC<PrescriptionClinicalAnal
       window.removeEventListener('beforeprint', handleBeforePrint);
       window.removeEventListener('afterprint', handleAfterPrint);
     };
-  }, []);
+  }, [isModalView]);
 
   // Generate real-time clinical analysis from the prescription data
   const analysis: ClinicalPrescriptionAnalysis = useMemo(() => {
     return analyzePrescriptionClinicalData(prescriptionData);
   }, [prescriptionData]);
 
-  // Set first drug expanded by default
+  // Keep first drug expanded inline, or expand all medicines automatically in modal view
   React.useEffect(() => {
-    if (analysis.drugInsights.length > 0 && !expandedDrugId) {
-      setExpandedDrugId(analysis.drugInsights[0].id);
+    if (analysis.drugInsights.length === 0) {
+      setExpandedDrugIds([]);
+      return;
     }
-  }, [analysis.drugInsights, expandedDrugId]);
+    if (isModalView) {
+      setExpandedDrugIds(analysis.drugInsights.map((d) => d.id));
+      return;
+    }
+    setExpandedDrugIds((prev) =>
+      prev.some((id) => analysis.drugInsights.some((d) => d.id === id))
+        ? prev
+        : [analysis.drugInsights[0].id]
+    );
+  }, [analysis.drugInsights, isModalView]);
 
   const handleCopySummary = async () => {
     const summaryText = `[AI CLINICAL PRESCRIPTION ANALYSIS]
@@ -136,9 +154,34 @@ ${analysis.physicianFollowUpAdvice}
       if (onToast) onToast('✓ Clinical Prescription Analysis copied to clipboard!');
       setTimeout(() => setCopied(false), 2500);
     } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = summaryText;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) {
+          setCopied(true);
+          if (onToast) onToast('✓ Clinical Prescription Analysis copied to clipboard!');
+          setTimeout(() => setCopied(false), 2500);
+          return;
+        }
+      } catch {
+        // ignore fallback failure
+      }
       if (onToast) onToast('Failed to copy to clipboard');
     }
   };
+
+  const highRiskCount = analysis.safetyAlerts.filter((a) => a.severity === 'high').length;
+  const moderateRiskCount = analysis.safetyAlerts.filter((a) => a.severity === 'moderate').length;
+  const allDrugsExpanded =
+    analysis.drugInsights.length > 0 &&
+    analysis.drugInsights.every((d) => expandedDrugIds.includes(d.id));
 
   const triggerDirectPrint = () => {
     document.body.classList.add('printing-clinical-report');
@@ -193,6 +236,27 @@ ${analysis.physicianFollowUpAdvice}
           >
             <Printer className="w-4 h-4" />
           </button>
+          {!isModalView ? (
+            <button
+              type="button"
+              onClick={() => setIsFullViewOpen(true)}
+              className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-all cursor-pointer border border-slate-200 dark:border-slate-700 hover:scale-105"
+              title="Open Expanded Full Clinical Analysis"
+            >
+              <Maximize2 className="w-4 h-4" />
+            </button>
+          ) : (
+            onCloseModal && (
+              <button
+                type="button"
+                onClick={onCloseModal}
+                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition-all cursor-pointer border border-slate-200 dark:border-slate-700"
+                title="Close Full Analysis View"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )
+          )}
         </div>
       </div>
 
@@ -243,15 +307,27 @@ ${analysis.physicianFollowUpAdvice}
               Therapeutic Goal
             </span>
             <span className="text-xs font-bold text-teal-700 dark:text-cyan-300 block mt-0.5">
-              Infection & Allergy Relief
+              {analysis.therapeuticObjective}
             </span>
           </div>
           <div className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-teal-500/15">
             <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider block font-mono">
               Safety Clearance
             </span>
-            <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 block mt-0.5">
-              0 Contraindications
+            <span
+              className={`text-xs font-bold block mt-0.5 ${
+                highRiskCount > 0
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : moderateRiskCount > 0
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {highRiskCount > 0
+                ? `${highRiskCount} Interaction Warning${highRiskCount === 1 ? '' : 's'}`
+                : moderateRiskCount > 0
+                ? `0 Critical • ${moderateRiskCount} Precaution${moderateRiskCount === 1 ? '' : 's'}`
+                : '0 Contraindications'}
             </span>
           </div>
           <div className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-teal-500/15">
@@ -336,17 +412,17 @@ ${analysis.physicianFollowUpAdvice}
               <button
                 type="button"
                 onClick={() =>
-                  setExpandedDrugId(expandedDrugId ? null : analysis.drugInsights[0]?.id || null)
+                  setExpandedDrugIds(allDrugsExpanded ? [] : analysis.drugInsights.map((d) => d.id))
                 }
                 className="text-[#00a896] dark:text-cyan-400 font-bold hover:underline cursor-pointer"
               >
-                {expandedDrugId ? 'Collapse' : 'Expand All'}
+                {allDrugsExpanded ? 'Collapse All' : 'Expand All'}
               </button>
             </div>
 
             <div className="space-y-2">
               {analysis.drugInsights.map((drug, idx) => {
-                const isExpanded = expandedDrugId === drug.id;
+                const isExpanded = expandedDrugIds.includes(drug.id);
                 return (
                   <div
                     key={drug.id || idx}
@@ -355,7 +431,11 @@ ${analysis.physicianFollowUpAdvice}
                     {/* ACCORDION HEADER */}
                     <button
                       type="button"
-                      onClick={() => setExpandedDrugId(isExpanded ? null : drug.id)}
+                      onClick={() =>
+                        setExpandedDrugIds((prev) =>
+                          isExpanded ? prev.filter((id) => id !== drug.id) : [...prev, drug.id]
+                        )
+                      }
                       className="w-full p-3 flex items-center justify-between text-left cursor-pointer gap-2"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -552,7 +632,9 @@ ${analysis.physicianFollowUpAdvice}
                   {analysis.safetyVerdict} ({analysis.safetyScore}/100)
                 </h5>
                 <p className="text-[11px] text-emerald-800 dark:text-emerald-200 mt-0.5 leading-relaxed">
-                  No life-threatening contraindications detected. The prescribed compounds operate in clinical synergy.
+                  {highRiskCount > 0
+                    ? 'Flagged pharmacological interactions require careful timing separation or physician confirmation before co-administration.'
+                    : 'No life-threatening contraindications detected. The prescribed compounds operate in clinical synergy.'}
                 </p>
               </div>
             </div>
@@ -656,73 +738,103 @@ ${analysis.physicianFollowUpAdvice}
       </div>
 
       {/* =========================================================================
-          INTERACTIVE OFFICIAL A4 PRINT & PDF PREVIEW MODAL
+          EXPANDED FULL CLINICAL ANALYSIS MODAL (PORTALED TO BODY)
           ========================================================================= */}
-      <AnimatePresence>
-        {isPrintModalOpen && (
-          <div className="fixed inset-0 z-[999999] flex items-center justify-center p-3 sm:p-6 bg-slate-950/85 backdrop-blur-md overflow-hidden print:hidden">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 15 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 15 }}
-              transition={{ duration: 0.2 }}
-              className="bg-slate-900 border border-teal-500/40 rounded-3xl w-full max-w-5xl h-[92vh] flex flex-col shadow-2xl overflow-hidden"
+      {!isModalView &&
+        isFullViewOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[999998] flex items-center justify-center p-3 sm:p-6 bg-slate-950/80 backdrop-blur-md overflow-hidden print:hidden"
+            onClick={() => setIsFullViewOpen(false)}
+          >
+            <div
+              className="w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-3xl shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
             >
-              {/* MODAL CONTROL HEADER */}
-              <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-4 bg-slate-900/90 shrink-0">
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#00a896] to-teal-700 text-white flex items-center justify-center shadow-xs shrink-0">
-                    <Printer className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-black text-white flex items-center gap-2">
-                      <span>Official Clinical Prescription Report Preview</span>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-teal-500/20 text-teal-300 border border-teal-500/30 font-mono">
-                        Standard A4 Medical Grade
-                      </span>
-                    </h3>
-                    <p className="text-xs text-slate-400">
-                      Standardized clinical document layout without web UI sidebars, menus, or scanner input clutter.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={triggerDirectPrint}
-                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-teal-600 hover:from-teal-600 hover:to-teal-700 text-white font-bold text-xs shadow-lg shadow-teal-500/25 hover:scale-[1.02] transition-all flex items-center gap-2 cursor-pointer"
-                  >
-                    <Printer className="w-4 h-4" />
-                    <span>Print / Save as PDF</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsPrintModalOpen(false)}
-                    className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-all cursor-pointer"
-                    title="Close preview"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* DOCUMENT SCROLL PREVIEW AREA */}
-              <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-slate-950/70 flex justify-center">
-                <div className="bg-white rounded-xl shadow-2xl w-full max-w-[210mm] overflow-hidden my-auto border border-slate-200">
-                  <ClinicalPrescriptionPrintReport
-                    prescriptionData={prescriptionData}
-                    analysis={analysis}
-                  />
-                </div>
-              </div>
-            </motion.div>
-          </div>
+              <PrescriptionClinicalAnalysisView
+                prescriptionData={prescriptionData}
+                onToast={onToast}
+                isModalView
+                onCloseModal={() => setIsFullViewOpen(false)}
+              />
+            </div>
+          </div>,
+          document.body
         )}
-      </AnimatePresence>
+
+      {/* =========================================================================
+          INTERACTIVE OFFICIAL A4 PRINT & PDF PREVIEW MODAL (PORTALED TO BODY)
+          ========================================================================= */}
+      {isPrintModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            <div className="fixed inset-0 z-[999999] flex items-center justify-center p-3 sm:p-6 bg-slate-950/85 backdrop-blur-md overflow-hidden print:hidden">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95, y: 15 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.95, y: 15 }}
+                transition={{ duration: 0.2 }}
+                className="bg-slate-900 border border-teal-500/40 rounded-3xl w-full max-w-5xl h-[92vh] flex flex-col shadow-2xl overflow-hidden"
+              >
+                {/* MODAL CONTROL HEADER */}
+                <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-4 bg-slate-900/90 shrink-0">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#00a896] to-teal-700 text-white flex items-center justify-center shadow-xs shrink-0">
+                      <Printer className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-black text-white flex items-center gap-2">
+                        <span>Official Clinical Prescription Report Preview</span>
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-teal-500/20 text-teal-300 border border-teal-500/30 font-mono">
+                          Standard A4 Medical Grade
+                        </span>
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Standardized clinical document layout without web UI sidebars, menus, or scanner input clutter.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={triggerDirectPrint}
+                      className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00a896] to-teal-600 hover:from-teal-600 hover:to-teal-700 text-white font-bold text-xs shadow-lg shadow-teal-500/25 hover:scale-[1.02] transition-all flex items-center gap-2 cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>Print / Save as PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsPrintModalOpen(false)}
+                      className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-all cursor-pointer"
+                      title="Close preview"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* DOCUMENT SCROLL PREVIEW AREA */}
+                <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-slate-950/70 flex justify-center">
+                  <div className="bg-white rounded-xl shadow-2xl w-full max-w-[210mm] overflow-hidden my-auto border border-slate-200">
+                    <ClinicalPrescriptionPrintReport
+                      prescriptionData={prescriptionData}
+                      analysis={analysis}
+                    />
+                  </div>
+                </div>
+              </motion.div>
+            </div>
+          </AnimatePresence>,
+          document.body
+        )}
 
       {/* PORTAL TO DEDICATED BODY PRINT ROOT (Standard A4 Print Engine) */}
-      {printMountTarget &&
+      {!isModalView &&
+        printMountTarget &&
         createPortal(
           <ClinicalPrescriptionPrintReport
             prescriptionData={prescriptionData}

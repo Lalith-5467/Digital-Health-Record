@@ -13,6 +13,7 @@ import {
   Wallet
 } from 'lucide-react';
 import { prescriptionApi, type PrescriptionEntity } from '../../services/dhrApis';
+import { formatOrderDisplayId, formatPatientDisplayId, formatRxDisplayId } from '../../utils/orderFormat';
 
 interface PharmacistPrescriptionModalProps {
   isOpen: boolean;
@@ -75,6 +76,7 @@ export const PharmacistPrescriptionModal: React.FC<PharmacistPrescriptionModalPr
 
   if (!isOpen || !order) return null;
 
+  const rawRxId = order.prescriptionId || order.prescription?.id || order.sourcePrescriptionId || '';
   const patientName =
     (order as any).patient?.fullName ||
     order.patientName ||
@@ -83,11 +85,13 @@ export const PharmacistPrescriptionModal: React.FC<PharmacistPrescriptionModalPr
     order.doctorName ||
     order.prescription?.doctor?.fullName ||
     matchedPrescription?.doctor?.fullName ||
-    'Attending Physician';
+    (rawRxId ? 'Verified Clinical Prescription' : 'Direct Pharmacy Order');
   const clinicName =
     order.clinicName ||
+    order.prescription?.clinicName ||
+    order.prescription?.doctor?.hospital ||
     matchedPrescription?.doctor?.hospital ||
-    'Medical Centre';
+    '';
   const rxDate =
     order.date ||
     (matchedPrescription?.issuedAt
@@ -136,8 +140,8 @@ export const PharmacistPrescriptionModal: React.FC<PharmacistPrescriptionModalPr
                   {order.status}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                Order #{order.id} {(order.prescriptionId || order.sourcePrescriptionId) && `• Rx ID: ${order.prescriptionId || order.sourcePrescriptionId}`}
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono" title={order.id}>
+                Order ID: {formatOrderDisplayId(order)} {rawRxId ? `• Rx: ${formatRxDisplayId(rawRxId)}` : ''}
               </p>
             </div>
           </div>
@@ -161,8 +165,13 @@ export const PharmacistPrescriptionModal: React.FC<PharmacistPrescriptionModalPr
                 <span>Patient Information</span>
               </span>
               <div className="text-xs font-extrabold text-slate-900 dark:text-white">{patientName}</div>
-              {order.patientId && (
-                <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">ID: {order.patientId}</div>
+              {(order.patientId || (order as any).patient?.id) && (
+                <div
+                  title={order.patientId || (order as any).patient?.id}
+                  className="text-[10px] font-mono font-bold text-slate-500 dark:text-slate-400"
+                >
+                  Patient ID: {formatPatientDisplayId(order)}
+                </div>
               )}
               {((order as any).patient?.gender || (order as any).patient?.bloodGroup) && (
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
@@ -179,7 +188,7 @@ export const PharmacistPrescriptionModal: React.FC<PharmacistPrescriptionModalPr
               </span>
               <div className="text-xs font-extrabold text-slate-900 dark:text-white">{doctorName}</div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                {clinicName} • Date: <span className="font-mono font-semibold">{rxDate}</span>
+                {clinicName ? `${clinicName} • ` : ''}Date: <span className="font-mono font-semibold">{rxDate}</span>
               </div>
             </div>
           </div>

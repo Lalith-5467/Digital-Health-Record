@@ -65,6 +65,7 @@ export const nurseUpdateSchema = z.object({
 
 export const pharmacistUpdateSchema = z.object({
   fullName: z.string().min(1).max(100).optional(),
+  qualification: z.string().max(150).optional().nullable(),
   pharmacyName: z.string().max(200).optional().nullable(),
   licenseNumber: z.string().max(100).optional().nullable(),
   pciRegistrationNo: z.string().max(100).optional().nullable(),
@@ -73,7 +74,7 @@ export const pharmacistUpdateSchema = z.object({
   pharmacyDetails: z
     .object({
       name: z.string().max(200).optional(),
-      licenseNumber: z.string().max(100).optional(),
+      licenseNumber: z.string().max(100).optional().nullable(),
       gstin: z.string().max(50).optional().nullable(),
       pciNumber: z.string().max(100).optional().nullable(),
       operatingHours: z.string().max(200).optional().nullable(),

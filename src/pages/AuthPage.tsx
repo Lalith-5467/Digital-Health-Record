@@ -49,6 +49,7 @@ import { safeLocalStorageSet, safeLocalStorageRemove, pruneLocalStorageQuota } f
 import { showGlobalToast } from '../components/common/GlobalToastManager';
 import { AUTH_CONFIG } from '../config/authConfig';
 import { TermsProtocolModal, type LegalTab } from '../components/auth/TermsProtocolModal';
+import { PasswordStrengthMeter } from '../components/common/PasswordStrengthMeter';
 
 interface AuthPageProps {
   initialMode?: 'login' | 'register';
@@ -169,6 +170,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [recoveryLoading, setRecoveryLoading] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [recoveryExpirySeconds, setRecoveryExpirySeconds] = useState(0);
 
   const recoveryOtpInputRefs = React.useRef<(HTMLInputElement | null)[]>([]);
 
@@ -181,6 +183,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
     return () => clearInterval(timer);
   }, [resendCooldown]);
+
+  useEffect(() => {
+    let expiryTimer: any;
+    if (recoveryExpirySeconds > 0 && mode === 'forgot_password' && recoveryStep === 2) {
+      expiryTimer = setInterval(() => {
+        setRecoveryExpirySeconds((s) => Math.max(0, s - 1));
+      }, 1000);
+    }
+    return () => clearInterval(expiryTimer);
+  }, [recoveryExpirySeconds, mode, recoveryStep]);
 
   const maskEmail = (rawEmail: string): string => {
     if (!rawEmail || !rawEmail.includes('@')) return rawEmail || '';
@@ -739,6 +751,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setRecoveryConfirmPassword('');
     setRecoveryError(null);
     setRecoveryStep(1);
+    setRecoveryExpirySeconds(0);
+    setResendCooldown(0);
     setMode('forgot_password');
     clearError();
   };
@@ -756,6 +770,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     try {
       const res = await authApi.forgotPassword(trimmed);
       setResendCooldown(60);
+      setRecoveryExpirySeconds(900); // Matches server 15-minute reset TTL
       setRecoveryOtp('');
       setRecoveryStep(2);
       showGlobalToast(res?.message || 'Verification code sent to your email.', 'success');
@@ -839,6 +854,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     try {
       const res = await authApi.forgotPassword(recoveryEmail.trim());
       setResendCooldown(60);
+      setRecoveryExpirySeconds(900); // Matches server 15-minute reset TTL
+      setRecoveryOtp('');
       showGlobalToast(res?.message || 'A new verification code has been sent.', 'success');
     } catch (err: any) {
       setRecoveryError(err?.message || 'Failed to resend code. Please try again.');
@@ -1223,23 +1240,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
   };
 
-  // Password strength calculation
-  const getPasswordStrength = (pass: string): { score: number; label: string; color: string } => {
-    if (!pass) return { score: 0, label: 'Empty', color: 'bg-slate-300 dark:bg-slate-700' };
-    let s = 0;
-    if (pass.length >= 8) s += 1;
-    if (/[A-Z]/.test(pass)) s += 1;
-    if (/[0-9]/.test(pass)) s += 1;
-    if (/[^A-Za-z0-9]/.test(pass)) s += 1;
-
-    if (s <= 1) return { score: 25, label: 'Weak', color: 'bg-rose-500' };
-    if (s === 2) return { score: 50, label: 'Fair', color: 'bg-amber-500' };
-    if (s === 3) return { score: 75, label: 'Good', color: 'bg-teal-500' };
-    return { score: 100, label: 'Strong', color: 'bg-emerald-500' };
+  const getPortalAuthRoute = (targetMode: 'login' | 'register'): string => {
+    if (role !== 'patient') {
+      return `${role}/${targetMode}`;
+    }
+    if (typeof window !== 'undefined' && window.location.pathname.toLowerCase().startsWith('/user')) {
+      return `user/${targetMode}`;
+    }
+    return targetMode;
   };
-
-  const strength = getPasswordStrength(password);
-  const recoveryStrength = getPasswordStrength(recoveryNewPassword);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1398,7 +1407,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             showGlobalToast(okMsg, 'success');
           }
           if (onNavigate) {
-            onNavigate('login');
+            onNavigate(getPortalAuthRoute('login'));
           }
           return;
         } else {
@@ -1480,10 +1489,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           setSubmitted(true);
           setTimeout(() => {
             setLoading(false);
-            setSubmitted(false);
             if (onSuccessLogin) {
               onSuccessLogin(resolvedUserData);
             } else {
+              setSubmitted(false);
               onNavigateHome();
             }
           }, 600);
@@ -1563,10 +1572,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       ) : (
                         <KeyRound className="w-6 h-6 stroke-[2.3]" />
                       )}
-                    </div>
-                    <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-teal-50/90 border border-teal-200/80 text-[10px] font-black uppercase tracking-wider text-[#00a896]">
-                      <Shield className="w-3 h-3 text-[#00a896]" />
-                      <span>MediCare Account Security</span>
                     </div>
                   </div>
                 )}
@@ -1782,9 +1787,25 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                           <label className="text-[13px] font-bold text-slate-800">
                             Enter 6-Digit Code
                           </label>
-                          <span className="text-[10px] font-bold text-slate-400 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-full">
-                            Expires in 15m
-                          </span>
+                          {recoveryExpirySeconds > 0 ? (
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold border ${
+                                recoveryExpirySeconds <= 60
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200 animate-pulse'
+                                  : recoveryExpirySeconds <= 180
+                                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                  : 'bg-teal-50 text-teal-700 border-teal-200'
+                              }`}
+                            >
+                              <Clock className="w-3 h-3" />
+                              <span>Expires in {formatOtpTimer(recoveryExpirySeconds)}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                              <Clock className="w-3 h-3" />
+                              <span>Code Expired</span>
+                            </span>
+                          )}
                         </div>
                         <div className="flex justify-center gap-2 sm:gap-2.5">
                           {[0, 1, 2, 3, 4, 5].map((index) => {
@@ -1811,6 +1832,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                         </div>
                       </div>
 
+                      {recoveryExpirySeconds === 0 && !recoveryError && (
+                        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+                          <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
+                          <span>Your 15-minute reset code has expired. Click Resend Code below to receive a new one.</span>
+                        </div>
+                      )}
+
                       {recoveryError && (
                         <motion.div
                           initial={{ opacity: 0, y: -6 }}
@@ -1828,7 +1856,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                         {resendCooldown > 0 ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-600 font-mono text-[11px] font-bold">
                             <RotateCw className="w-3 h-3 animate-spin text-[#00a896]" />
-                            <span>Resend in {resendCooldown}s</span>
+                            <span>Resend available in {resendCooldown}s</span>
                           </span>
                         ) : (
                           <button
@@ -1848,7 +1876,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                         whileTap={{ scale: 0.99 }}
                         type="button"
                         onClick={handleVerifyRecoveryOtp}
-                        disabled={recoveryLoading || recoveryOtp.trim().length !== 6}
+                        disabled={recoveryLoading || recoveryOtp.trim().length !== 6 || recoveryExpirySeconds === 0}
                         className="w-full h-12 rounded-xl font-bold text-sm text-white bg-gradient-to-r from-[#00a896] via-teal-600 to-cyan-600 hover:from-teal-600 hover:to-cyan-700 shadow-lg shadow-teal-500/20 hover:shadow-teal-500/30 transition-all flex items-center justify-center gap-2 cursor-pointer border border-teal-400/30 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {recoveryLoading ? (
@@ -1904,50 +1932,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                             {showRecoveryNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                           </button>
                         </div>
-
-                        {/* PASSWORD STRENGTH METER */}
-                        {recoveryNewPassword && (
-                          <div className="mt-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
-                            <div className="flex items-center justify-between text-[11px] font-bold">
-                              <span className="text-slate-600">Password Strength:</span>
-                              <span
-                                className={
-                                  recoveryStrength.score <= 25
-                                    ? 'text-rose-600'
-                                    : recoveryStrength.score <= 50
-                                      ? 'text-amber-600'
-                                      : recoveryStrength.score <= 75
-                                        ? 'text-teal-700'
-                                        : 'text-emerald-700'
-                                }
-                              >
-                                {recoveryStrength.label}
-                              </span>
-                            </div>
-                            <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden flex gap-1">
-                              <div
-                                className={`h-full transition-all duration-300 rounded-full ${recoveryStrength.score >= 25 ? recoveryStrength.color : 'bg-transparent'
-                                  }`}
-                                style={{ width: '25%' }}
-                              />
-                              <div
-                                className={`h-full transition-all duration-300 rounded-full ${recoveryStrength.score >= 50 ? recoveryStrength.color : 'bg-transparent'
-                                  }`}
-                                style={{ width: '25%' }}
-                              />
-                              <div
-                                className={`h-full transition-all duration-300 rounded-full ${recoveryStrength.score >= 75 ? recoveryStrength.color : 'bg-transparent'
-                                  }`}
-                                style={{ width: '25%' }}
-                              />
-                              <div
-                                className={`h-full transition-all duration-300 rounded-full ${recoveryStrength.score === 100 ? recoveryStrength.color : 'bg-transparent'
-                                  }`}
-                                style={{ width: '25%' }}
-                              />
-                            </div>
-                          </div>
-                        )}
                       </div>
 
                       {/* CONFIRM NEW PASSWORD */}
@@ -1979,51 +1963,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                         </div>
                       </div>
 
-                      {/* REQUIREMENTS CHECKLIST */}
-                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]">
-                        <p className="font-bold text-slate-800 mb-1 flex items-center gap-1.5">
-                          <ShieldCheck className="w-3.5 h-3.5 text-[#00a896]" />
-                          <span>Security Policy Standards:</span>
-                        </p>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div
-                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${recoveryNewPassword.length >= 8
-                              ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 font-bold'
-                              : 'bg-white border-slate-200 text-slate-400'
-                              }`}
-                          >
-                            <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
-                            <span>8+ characters</span>
-                          </div>
-                          <div
-                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${/[A-Z]/.test(recoveryNewPassword)
-                              ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 font-bold'
-                              : 'bg-white border-slate-200 text-slate-400'
-                              }`}
-                          >
-                            <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
-                            <span>Uppercase letter</span>
-                          </div>
-                          <div
-                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${/[0-9]/.test(recoveryNewPassword)
-                              ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 font-bold'
-                              : 'bg-white border-slate-200 text-slate-400'
-                              }`}
-                          >
-                            <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
-                            <span>Number (0-9)</span>
-                          </div>
-                          <div
-                            className={`flex items-center gap-1.5 px-2 py-1 rounded-lg border transition-all ${recoveryNewPassword && recoveryNewPassword === recoveryConfirmPassword
-                              ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 font-bold'
-                              : 'bg-white border-slate-200 text-slate-400'
-                              }`}
-                          >
-                            <Check className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
-                            <span>Passwords match</span>
-                          </div>
-                        </div>
-                      </div>
+                      {/* ENTERPRISE PASSWORD STRENGTH METER & POLICY */}
+                      <PasswordStrengthMeter
+                        password={recoveryNewPassword}
+                        confirmPassword={recoveryConfirmPassword}
+                        emailHint={recoveryEmail}
+                      />
 
                       {recoveryError && (
                         <motion.div
@@ -3584,71 +3529,71 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
                       {/* PASSWORD & CONFIRM PASSWORD (SIDE-BY-SIDE IN REGISTER, SINGLE IN LOGIN) */}
                       {mode === 'register' ? (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-start">
-                          <div>
-                            <label className={labelClass}>Password <span className="text-rose-500">*</span></label>
-                            <div className="relative">
-                              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                              <input
-                                type={showPassword ? 'text' : 'password'}
-                                required
-                                placeholder="••••••••••••"
-                                value={password}
-                                onChange={(e) => { setPassword(e.target.value); clearError(); }}
-                                className={`w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50/90 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all shadow-xs border ${password.length > 0
-                                  ? password.length >= 8
-                                    ? 'border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
-                                    : 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15'
-                                  : 'border-slate-200 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/15'
-                                  }`}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => setShowPassword(!showPassword)}
-                                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                              >
-                                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                              </button>
+                        <div className="space-y-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-start">
+                            <div>
+                              <label className={labelClass}>Password <span className="text-rose-500">*</span></label>
+                              <div className="relative">
+                                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                <input
+                                  type={showPassword ? 'text' : 'password'}
+                                  required
+                                  placeholder="••••••••••••"
+                                  value={password}
+                                  onChange={(e) => { setPassword(e.target.value); clearError(); }}
+                                  className={`w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50/90 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all shadow-xs border ${password.length > 0
+                                    ? password.length >= 8
+                                      ? 'border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
+                                      : 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15'
+                                    : 'border-slate-200 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/15'
+                                    }`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowPassword(!showPassword)}
+                                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                >
+                                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                </button>
+                              </div>
                             </div>
-                            {password.length > 0 && password.length < 8 && (
-                              <p className="text-xs text-rose-500 font-medium mt-1.5 flex items-center gap-1.5">
-                                <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                                <span>Password must be at least 8 characters</span>
-                              </p>
-                            )}
+
+                            <div>
+                              <label className={labelClass}>Confirm Password <span className="text-rose-500">*</span></label>
+                              <div className="relative">
+                                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                <input
+                                  type={showConfirmPassword ? 'text' : 'password'}
+                                  required
+                                  placeholder="••••••••••••"
+                                  value={confirmPassword}
+                                  onChange={(e) => setConfirmPassword(e.target.value)}
+                                  className={`w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50/90 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all shadow-xs border ${confirmPassword.length > 0
+                                    ? confirmPassword === password
+                                      ? 'border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
+                                      : 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15'
+                                    : 'border-slate-200 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/15'
+                                    }`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                >
+                                  {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                </button>
+                              </div>
+                            </div>
                           </div>
 
-                          <div>
-                            <label className={labelClass}>Confirm Password <span className="text-rose-500">*</span></label>
-                            <div className="relative">
-                              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                              <input
-                                type={showConfirmPassword ? 'text' : 'password'}
-                                required
-                                placeholder="••••••••••••"
-                                value={confirmPassword}
-                                onChange={(e) => setConfirmPassword(e.target.value)}
-                                className={`w-full h-11 pl-10 pr-10 rounded-xl bg-slate-50/90 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all shadow-xs border ${confirmPassword.length > 0
-                                  ? confirmPassword === password
-                                    ? 'border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15'
-                                    : 'border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/15'
-                                  : 'border-slate-200 focus:border-[#00a896] focus:ring-2 focus:ring-[#00a896]/15'
-                                  }`}
-                              />
-                            </div>
-                            {confirmPassword.length > 0 && confirmPassword !== password && (
-                              <p className="text-xs text-rose-500 font-medium mt-1.5 flex items-center gap-1.5">
-                                <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
-                                <span>Passwords do not match</span>
-                              </p>
-                            )}
-                            {confirmPassword.length > 0 && confirmPassword === password && (
-                              <p className="text-xs text-emerald-600 font-medium mt-1.5 flex items-center gap-1.5">
-                                <Check className="w-3.5 h-3.5 stroke-[2.5] text-emerald-600 shrink-0" />
-                                <span>Passwords match</span>
-                              </p>
-                            )}
-                          </div>
+                          {(password.length > 0 || confirmPassword.length > 0) && (
+                            <PasswordStrengthMeter
+                              password={password}
+                              confirmPassword={confirmPassword}
+                              emailHint={email}
+                              compact
+                            />
+                          )}
                         </div>
                       ) : (
                         <div>
@@ -3791,7 +3736,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       onClick={() => {
                         setMode('register');
                         clearError();
-                        if (onNavigate) onNavigate('register');
+                        if (onNavigate) onNavigate(getPortalAuthRoute('register'));
                       }}
                       className="font-black text-[#00a896] hover:underline cursor-pointer ml-1"
                     >
@@ -3806,7 +3751,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       onClick={() => {
                         setMode('login');
                         clearError();
-                        if (onNavigate) onNavigate('login');
+                        if (onNavigate) onNavigate(getPortalAuthRoute('login'));
                       }}
                       className="font-black text-[#00a896] hover:underline cursor-pointer ml-1"
                     >

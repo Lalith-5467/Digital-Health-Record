@@ -29,6 +29,8 @@ export interface BackendPharmacy {
 
 export interface BackendPharmacyOrder {
   id: string;
+  orderNumber?: string;
+  patientNumber?: string;
   patientId: string;
   prescriptionId?: string | null;
   pharmacyId?: string | null;
@@ -59,16 +61,21 @@ export interface BackendPharmacyOrder {
   pharmacy?: BackendPharmacy | null;
   patient?: {
     id: string;
+    patientNumber?: string;
     fullName: string;
     gender?: string | null;
     bloodGroup?: string | null;
+    createdAt?: string | null;
   } | null;
   prescription?: {
     id: string;
+    clinicName?: string | null;
     doctor?: {
       id?: string;
       fullName?: string;
+      speciality?: string;
       specialty?: string;
+      hospital?: string | null;
     } | null;
     diagnosis?: string | null;
     issuedAt?: string;

@@ -19,6 +19,7 @@ import { PharmacistPrescriptionModal } from './PharmacistPrescriptionModal';
 import { DeclineOrderModal } from './DeclineOrderModal';
 import { acceptPharmacyOrder, declinePharmacyOrder } from '../../services/pharmacyOrderApi';
 import { pharmacyOpsApi } from '../../services/dhrApis';
+import { formatOrderDisplayId, formatOrderTimestamp, formatPatientDisplayId, formatRxDisplayId } from '../../utils/orderFormat';
 
 interface PharmacistOverviewTabProps {
   user?: {
@@ -78,9 +79,9 @@ export const PharmacistOverviewTab: React.FC<PharmacistOverviewTabProps> = ({
         setOrders(backendOrders.map((bo: any) => ({
           ...bo,
           patientName: bo.patient?.fullName || bo.patientName || 'Patient',
-          sourcePrescriptionId: bo.prescriptionId || `RX-${bo.id.slice(-6)}`,
+          sourcePrescriptionId: bo.prescriptionId || '',
           status: bo.status === 'PENDING' ? 'Pending Pharmacist Verification' : bo.status === 'ACCEPTED' || bo.status === 'PREPARING' ? 'Processing' : bo.status === 'COMPLETED' || bo.status === 'DELIVERED' ? 'Delivered' : bo.status === 'DECLINED' ? 'Declined by Pharmacist' : bo.status,
-          date: bo.orderedAt ? new Date(bo.orderedAt).toLocaleDateString() : 'Today',
+          date: bo.orderedAt ? new Date(bo.orderedAt).toLocaleDateString() : '—',
           deliveryMethod: bo.deliveryType || 'Home Delivery',
           items: (bo.items || []).map((it: any) => ({
             name: it.medicineName || it.name,
@@ -163,7 +164,7 @@ export const PharmacistOverviewTab: React.FC<PharmacistOverviewTabProps> = ({
       await loadData();
       window.dispatchEvent(new Event('health_workflow_updated'));
       const eventKey = `order-${orderId.toLowerCase()}-accepted`;
-      onToast(`Order #${orderId.slice(-6)} was accepted successfully.`, 'success', 'Order Accepted', eventKey);
+      onToast(`Order ${formatOrderDisplayId(orderId)} was accepted successfully.`, 'success', 'Order Accepted', eventKey);
       if (selectedRxOrder && selectedRxOrder.id === orderId) {
         setSelectedRxOrder(null);
       }
@@ -181,7 +182,7 @@ export const PharmacistOverviewTab: React.FC<PharmacistOverviewTabProps> = ({
       await loadData();
       window.dispatchEvent(new Event('health_workflow_updated'));
       const eventKey = `order-${orderId.toLowerCase()}-declined`;
-      onToast(`Order #${orderId.slice(-6)} was declined.`, 'info', 'Order Declined', eventKey);
+      onToast(`Order ${formatOrderDisplayId(orderId)} was declined.`, 'info', 'Order Declined', eventKey);
       setDeclineTargetOrder(null);
       if (selectedRxOrder && selectedRxOrder.id === orderId) {
         setSelectedRxOrder(null);
@@ -368,7 +369,9 @@ export const PharmacistOverviewTab: React.FC<PharmacistOverviewTabProps> = ({
           <div className="space-y-3.5">
             {pendingOrders.slice(0, 3).map((order) => {
               const patientName = (order as any).patient?.fullName || order.patientName || 'Patient';
-              const doctorName = (order as any).prescription?.doctor?.fullName || order.doctorName || 'Attending Physician';
+              const doctorName = (order as any).prescription?.doctor?.fullName || order.doctorName || '';
+              const clinicName = (order as any).prescription?.clinicName || (order as any).prescription?.doctor?.hospital || (order as any).clinicName || '';
+              const rxId = (order as any).prescriptionId || (order as any).prescription?.id || (order as any).sourcePrescriptionId || '';
               const patientInitials = patientName
                 .split(' ')
                 .map((n: string) => n[0])
@@ -388,8 +391,11 @@ export const PharmacistOverviewTab: React.FC<PharmacistOverviewTabProps> = ({
                         {patientInitials}
                       </div>
 
-                      <span className="font-mono font-black text-xs text-slate-900 dark:text-white">
-                        #{order.id}
+                      <span
+                        title={order.id}
+                        className="font-mono font-black text-xs text-slate-900 dark:text-white"
+                      >
+                        Order ID: {formatOrderDisplayId(order)}
                       </span>
 
                       <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono border border-amber-500/20 flex items-center gap-1">
@@ -399,19 +405,41 @@ export const PharmacistOverviewTab: React.FC<PharmacistOverviewTabProps> = ({
 
                       <span className="text-[11px] text-slate-400 font-mono flex items-center gap-1">
                         <Clock className="w-3 h-3 text-slate-400" />
-                        Just now
+                        {formatOrderTimestamp((order as any).orderedAt || (order as any).createdAt)}
                       </span>
                     </div>
 
                     {/* PATIENT & DOCTOR INFO */}
                     <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 flex-wrap">
-                      <div className="flex items-center gap-1 font-semibold text-slate-800 dark:text-slate-100">
+                      <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100 flex-wrap">
                         <User className="w-3.5 h-3.5 text-slate-400" />
                         <span>Patient: <strong className="font-bold">{patientName}</strong></span>
+                        {((order as any).patientId || (order as any).patient?.id) && (
+                          <span
+                            title={(order as any).patientId || (order as any).patient?.id}
+                            className="font-mono text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700"
+                          >
+                            Patient ID: {formatPatientDisplayId(order as any)}
+                          </span>
+                        )}
                       </div>
                       <span className="text-slate-300 dark:text-slate-700">•</span>
                       <span className="text-slate-500 dark:text-slate-400">
-                        Prescribed by <span className="font-semibold text-slate-700 dark:text-slate-300">{doctorName}</span>
+                        {doctorName ? (
+                          <>
+                            Prescribed by <span className="font-semibold text-slate-700 dark:text-slate-300">{doctorName}</span>
+                          </>
+                        ) : clinicName ? (
+                          <>
+                            Issued via <span className="font-semibold text-slate-700 dark:text-slate-300">{clinicName}</span>
+                          </>
+                        ) : rxId ? (
+                          <>
+                            Rx <span className="font-semibold text-slate-700 dark:text-slate-300">{formatRxDisplayId(rxId)}</span>
+                          </>
+                        ) : (
+                          'Direct Pharmacy Order'
+                        )}
                       </span>
                     </div>
 

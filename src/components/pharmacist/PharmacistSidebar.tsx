@@ -22,10 +22,12 @@ import { getPharmacyOrders } from '../../utils/healthWorkflowStorage';
 interface PharmacistSidebarProps {
   activeId: string;
   onSelectNav: (id: string, filterTab?: string) => void;
+  onEditProfile?: () => void;
   user?: {
     name?: string;
     email?: string;
     role?: string;
+    qualification?: string;
     hospitalAffiliation?: string;
     pharmacyId?: string;
   };
@@ -193,7 +195,7 @@ export const PharmacistSidebar: React.FC<PharmacistSidebarProps> = ({
       title: 'Store & Financials',
       items: [
         { id: 'billing', label: 'GST Invoices & Billing', icon: Receipt },
-        { id: 'settings', label: 'Store Profile & Licenses', icon: Settings }
+        { id: 'settings', label: 'My Profile & Store', icon: Settings }
       ]
     }
   ];
@@ -203,7 +205,15 @@ export const PharmacistSidebar: React.FC<PharmacistSidebarProps> = ({
       
       {/* TOP DISPENSARY PROFILE CARD */}
       <div className="space-y-4">
-        <div className="p-3.5 rounded-2xl bg-gradient-to-br from-teal-500/10 via-cyan-500/5 to-transparent dark:from-teal-950/40 dark:via-slate-900 dark:to-slate-900 border border-teal-500/20 dark:border-teal-500/30 space-y-2 shadow-sm">
+        <div
+          onClick={() => onSelectNav('settings')}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') onSelectNav('settings');
+          }}
+          className="p-3.5 rounded-2xl bg-gradient-to-br from-teal-500/10 via-cyan-500/5 to-transparent dark:from-teal-950/40 dark:via-slate-900 dark:to-slate-900 border border-teal-500/20 dark:border-teal-500/30 hover:border-[#00a896]/50 space-y-2 shadow-sm cursor-pointer transition-all"
+        >
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-black uppercase tracking-wider text-[#00a896] dark:text-cyan-300 flex items-center gap-1.5 font-mono">
               <span className="relative flex h-2 w-2">
@@ -221,10 +231,17 @@ export const PharmacistSidebar: React.FC<PharmacistSidebarProps> = ({
             <div className="w-8 h-8 rounded-xl bg-[#00a896] text-white flex items-center justify-center font-black text-xs shadow-xs shrink-0">
               {pharmacistName.slice(0, 2).toUpperCase()}
             </div>
-            <div className="min-w-0">
-              <p className="text-xs font-black text-slate-900 dark:text-white truncate">
-                {pharmacistName}
-              </p>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <p className="text-xs font-black text-slate-900 dark:text-white truncate">
+                  {pharmacistName}
+                </p>
+                {user?.qualification && (
+                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-teal-500/15 text-[#00796b] dark:text-cyan-300 shrink-0">
+                    {user.qualification}
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate flex items-center gap-1">
                 <Building2 className="w-3 h-3 text-[#00a896] shrink-0" />
                 <span>{dispensaryName}</span>

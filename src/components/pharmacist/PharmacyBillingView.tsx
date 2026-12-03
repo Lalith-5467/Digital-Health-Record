@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { fetchPharmacistOrders, type BackendPharmacyOrder } from '../../services/pharmacyOrderApi';
 import { pharmacyOpsApi } from '../../services/dhrApis';
+import { formatOrderDisplayId, formatPatientDisplayId } from '../../utils/orderFormat';
 
 export const PharmacyBillingView: React.FC = () => {
   const [orders, setOrders] = useState<BackendPharmacyOrder[]>([]);
@@ -65,8 +66,15 @@ export const PharmacyBillingView: React.FC = () => {
   const filteredOrders = orders.filter((o) => {
     if (!searchTerm.trim()) return true;
     const q = searchTerm.toLowerCase();
-    const matchId = (o.id || '').toLowerCase().includes(q);
-    const matchPatient = (o.patient?.fullName || o.patientName || '').toLowerCase().includes(q);
+    const persistedInvNo = (invoiceMap[o.id]?.invoiceNumber || '').toLowerCase();
+    const matchId =
+      (o.id || '').toLowerCase().includes(q) ||
+      formatOrderDisplayId(o).toLowerCase().includes(q) ||
+      persistedInvNo.includes(q);
+    const matchPatient =
+      (o.patient?.fullName || o.patientName || '').toLowerCase().includes(q) ||
+      (o.patientId || '').toLowerCase().includes(q) ||
+      formatPatientDisplayId(o).toLowerCase().includes(q);
     const matchMethod = (o.paymentMethod || '').toLowerCase().includes(q);
     const matchItems = (o.items || []).some((item: any) =>
       (item.medicineName || item.name || '').toLowerCase().includes(q)
@@ -194,11 +202,12 @@ export const PharmacyBillingView: React.FC = () => {
             {filteredOrders.map((ord) => {
               const persistedInv = invoiceMap[ord.id];
               const invoiceNo = persistedInv?.invoiceNumber || `INV-${ord.id.slice(-6).toUpperCase()}`;
+              const orderDisplayId = formatOrderDisplayId(ord);
               const isPaid = ord.paymentStatus === 'PAID';
               const customerName = ord.patient?.fullName || ord.patientName || 'Patient';
               const itemsCount = ord.items?.length || 0;
               const rawDate = ord.orderedAt || ord.createdAt;
-              const dateStr = rawDate ? new Date(rawDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Today';
+              const dateStr = rawDate ? new Date(rawDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
 
               return (
                 <div
@@ -211,6 +220,20 @@ export const PharmacyBillingView: React.FC = () => {
                       <span className="font-mono font-black text-xs text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2.5 py-0.5 rounded-md border border-emerald-500/20">
                         {invoiceNo}
                       </span>
+                      <span
+                        title={ord.id}
+                        className="font-mono font-bold text-[11px] text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700"
+                      >
+                        {orderDisplayId}
+                      </span>
+                      {(ord.patientId || ord.patient?.id) && (
+                        <span
+                          title={ord.patientId || ord.patient?.id}
+                          className="font-mono font-bold text-[11px] text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700"
+                        >
+                          {formatPatientDisplayId(ord)}
+                        </span>
+                      )}
                       <h4 className="text-sm font-black text-slate-900 dark:text-white">{customerName}</h4>
                       {isPaid ? (
                         <span className="text-[10px] font-mono font-extrabold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
@@ -279,10 +302,10 @@ export const PharmacyBillingView: React.FC = () => {
                   <Receipt className="w-5 h-5 text-[#00a896]" />
                   <div>
                     <h3 className="text-sm font-black text-slate-900 dark:text-white">
-                      Dispensary Receipt #{selectedOrder.id.slice(-6).toUpperCase()}
+                      Dispensary Receipt — {invoiceMap[selectedOrder.id]?.invoiceNumber || formatOrderDisplayId(selectedOrder)}
                     </h3>
-                    <p className="text-[10px] text-slate-400 font-mono">
-                      Order ID: {selectedOrder.id}
+                    <p className="text-[10px] text-slate-400 font-mono" title={selectedOrder.id}>
+                      Order ID: {formatOrderDisplayId(selectedOrder)}
                     </p>
                   </div>
                 </div>
@@ -300,9 +323,19 @@ export const PharmacyBillingView: React.FC = () => {
                 <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2">
                   <div className="flex justify-between items-center text-xs">
                     <span className="text-slate-400 font-bold">Patient Name:</span>
-                    <strong className="text-slate-900 dark:text-white font-extrabold">
-                      {selectedOrder.patient?.fullName || selectedOrder.patientName || 'Patient'}
-                    </strong>
+                    <div className="text-right">
+                      <strong className="text-slate-900 dark:text-white font-extrabold block">
+                        {selectedOrder.patient?.fullName || selectedOrder.patientName || 'Patient'}
+                      </strong>
+                      {(selectedOrder.patientId || selectedOrder.patient?.id) && (
+                        <span
+                          title={selectedOrder.patientId || selectedOrder.patient?.id}
+                          className="text-[10px] font-mono text-slate-500 dark:text-slate-400"
+                        >
+                          Patient ID: {formatPatientDisplayId(selectedOrder)}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <div className="flex justify-between items-center text-xs">
                     <span className="text-slate-400 font-bold">Order Status:</span>

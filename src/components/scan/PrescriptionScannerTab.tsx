@@ -204,6 +204,22 @@ export const PrescriptionScannerTab: React.FC<PrescriptionScannerTabProps> = ({
   const [activePageIndex, setActivePageIndex] = useState<number>(0);
   const [showRawOcr, setShowRawOcr] = useState<boolean>(false);
   const [leftPaneTab, setLeftPaneTab] = useState<'analysis' | 'raw_ocr'>('analysis');
+  const [isAnalysisHighlighted, setIsAnalysisHighlighted] = useState<boolean>(false);
+  const clinicalAnalysisRef = useRef<HTMLDivElement | null>(null);
+
+  const handleViewFullAnalysis = useCallback(() => {
+    setLeftPaneTab('analysis');
+    setIsAnalysisHighlighted(true);
+    setTimeout(() => {
+      clinicalAnalysisRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    }, 80);
+    setTimeout(() => {
+      setIsAnalysisHighlighted(false);
+    }, 2200);
+  }, []);
 
   // SCANNING / OCR PROGRESS
   const [scanProgress, setScanProgress] = useState(0);
@@ -1467,15 +1483,25 @@ export const PrescriptionScannerTab: React.FC<PrescriptionScannerTabProps> = ({
 
               {/* AI CLINICAL PRESCRIPTION ANALYSIS CARD IN LEFT COLUMN (WHEN ANALYSIS TAB IS SELECTED) */}
               {leftPaneTab === 'analysis' && prescriptionData && (
-                <motion.div
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
+                <div
+                  ref={clinicalAnalysisRef}
+                  id="clinical-prescription-analysis-panel"
+                  className={`scroll-mt-6 rounded-3xl transition-all duration-300 ${
+                    isAnalysisHighlighted
+                      ? 'ring-2 ring-[#00a896] ring-offset-4 ring-offset-slate-50 dark:ring-offset-slate-950 shadow-2xl shadow-teal-500/20'
+                      : ''
+                  }`}
                 >
-                  <PrescriptionClinicalAnalysisView
-                    prescriptionData={prescriptionData}
-                    onToast={onToast}
-                  />
-                </motion.div>
+                  <motion.div
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                  >
+                    <PrescriptionClinicalAnalysisView
+                      prescriptionData={prescriptionData}
+                      onToast={onToast}
+                    />
+                  </motion.div>
+                </div>
               )}
 
               {/* VALIDATION & UNCERTAIN FIELDS ALERT */}
@@ -1527,10 +1553,7 @@ export const PrescriptionScannerTab: React.FC<PrescriptionScannerTabProps> = ({
                           </span>
                           <button
                             type="button"
-                            onClick={() => {
-                              setLeftPaneTab('analysis');
-                              window.scrollTo({ top: 380, behavior: 'smooth' });
-                            }}
+                            onClick={handleViewFullAnalysis}
                             className="px-2.5 py-1 rounded-xl bg-teal-500/10 hover:bg-teal-500/20 text-[#00a896] dark:text-cyan-300 text-xs font-black transition-colors cursor-pointer"
                           >
                             View Full Analysis ↓

@@ -11,6 +11,7 @@ import type { HospitalAdminRecord } from '../../../utils/adminMockStorage';
 import { AdminToast } from '../common/AdminToast';
 import type { AdminToastType } from '../common/AdminToast';
 import { AdminDeleteConfirmModal } from '../modals/AdminDeleteConfirmModal';
+import { formatPatientDisplayId } from '../../../utils/orderFormat';
 
 export interface PatientRecord {
   id: string;
@@ -133,7 +134,7 @@ export const AdminPatientManagementView: React.FC<AdminPatientManagementViewProp
 
           return {
             id: u.id,
-            patientId: u.id.slice(-6).toUpperCase(),
+            patientId: prof.patientNumber || formatPatientDisplayId(prof.id ? prof : u, prof.createdAt || u.createdAt),
             name: prof.fullName || u.fullName || u.email?.split('@')[0] || 'Patient',
             email: u.email || '',
             age: prof.dateOfBirth ? Math.max(1, new Date().getFullYear() - new Date(prof.dateOfBirth).getFullYear()) : null,

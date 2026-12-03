@@ -19,6 +19,7 @@ export interface ExtendedReminderItem extends ReminderItem {
 
 export interface ExtendedPharmacyOrder extends PharmacyOrder {
   orderNumber?: string;
+  patientNumber?: string;
   patientId?: string;
   patientName?: string;
   patientPhone?: string;

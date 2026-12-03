@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import type { ExtendedPharmacyOrder } from '../../utils/healthWorkflowStorage';
+import { formatOrderDisplayId, formatPatientDisplayId } from '../../utils/orderFormat';
 
 interface DeclineOrderModalProps {
   isOpen: boolean;
@@ -53,8 +54,8 @@ export const DeclineOrderModal: React.FC<DeclineOrderModalProps> = ({
               <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
                 Decline Prescription Order
               </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                Order #{order.id} • Patient: {order.patientName || 'Ragul Kumar'}
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono" title={order.id}>
+                Order ID: {formatOrderDisplayId(order)} • Patient: {(order as any).patient?.fullName || order.patientName || 'Patient'}{(order.patientId || (order as any).patient?.id) ? ` (${formatPatientDisplayId(order)})` : ''}
               </p>
             </div>
           </div>
